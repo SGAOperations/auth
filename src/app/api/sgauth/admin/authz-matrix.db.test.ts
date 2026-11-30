@@ -340,7 +340,9 @@ describe("the matrix covers what authz.ts decides", () => {
     const left = USER_ACTIONS.filter((action) => !covered.has(action));
     expect([...left].sort()).toEqual(
       [
+        "block",
         "changeEmail",
+        "liftBlock",
         "reactivate",
         "resendInvite",
         "revokeSessions",
