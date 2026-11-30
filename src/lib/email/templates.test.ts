@@ -11,18 +11,22 @@ import {
 const HOSTILE = "<script>alert(1)</script> & co";
 
 describe("template registry", () => {
-  it("holds exactly the 11 templates", () => {
+  it("holds exactly the 15 templates", () => {
     expect([...TEMPLATE_NAMES].sort()).toEqual([
       "account-locked",
       "account-unlock",
+      "email-change-notice",
+      "email-change-verify",
       "inactivity-notice",
       "pa-transfer-accepted",
       "pa-transfer-cancelled",
       "pa-transfer-completed",
       "pa-transfer-initiated",
       "reset-password",
+      "security-alert",
       "security-notice",
       "set-password",
+      "sign-in-code",
       "verify-email",
     ]);
   });
@@ -68,9 +72,9 @@ describe("rendering", () => {
     for (const sample of SAMPLES) {
       const prepared = prepareTemplate(sample.template, sample.data);
       if (!prepared.ok) throw new Error(`sample ${sample.id} did not parse`);
-      for (const link of prepared.linkUrls) {
-        expect(prepared.content.html).toContain(link);
-        expect(prepared.content.text).toContain(link);
+      for (const { url } of prepared.links) {
+        expect(prepared.content.html).toContain(url);
+        expect(prepared.content.text).toContain(url);
       }
     }
   });
@@ -80,6 +84,73 @@ describe("rendering", () => {
     expect(TEMPLATES["pa-transfer-accepted"].links).toEqual(["cancelUrl"]);
     expect(TEMPLATES["inactivity-notice"].links).toEqual(["signInUrl"]);
     expect(TEMPLATES["account-locked"].links).toEqual([]);
+  });
+});
+
+describe("email change templates", () => {
+  it("masks the new address in the notice and carries no link", () => {
+    const prepared = prepareTemplate("email-change-notice", {
+      name: "Avery",
+      newEmail: "jordan.lee@gmail.com",
+    });
+    if (!prepared.ok) throw new Error("notice did not parse");
+    expect(prepared.links).toEqual([]);
+    expect(prepared.content.text).toContain("j•••@gmail.com");
+    expect(prepared.content.text).not.toContain("jordan.lee");
+    expect(prepared.content.html).not.toContain("jordan.lee");
+    expect(prepared.content.html).not.toContain("href=");
+  });
+
+  it("states the expiry in the verify mail", () => {
+    const { text } = renderTemplate("email-change-verify", {
+      url: "https://auth.northeasternsga.com/verify-email-change?token=t",
+      expiresInMinutes: 1440,
+    });
+    expect(text).toContain("24 hours");
+  });
+});
+
+describe("security-notice", () => {
+  it.each([
+    ["mfa-enabled", "Two-factor authentication was turned on"],
+    ["mfa-disabled", "Two-factor authentication was turned off"],
+    ["passkey-added", "A passkey was added"],
+    ["passkey-removed", "A passkey was removed"],
+  ] as const)("renders %s", (event, heading) => {
+    const { subject, text } = renderTemplate("security-notice", {
+      name: "Avery",
+      event,
+      occurredAt: new Date("2026-10-26T12:00:00Z"),
+    });
+    expect(subject).toContain("SGA account");
+    expect(text).toContain(heading);
+    expect(text).toContain("If this wasn't you");
+  });
+});
+
+describe("sign-in-code", () => {
+  const sample = SAMPLES.find((s) => s.id === "sign-in-code");
+
+  it("carries no link in the HTML or the text", () => {
+    if (sample?.template !== "sign-in-code") throw new Error("missing sample");
+    const { html, text } = renderTemplate(sample.template, sample.data);
+    expect(html).not.toContain("href");
+    expect(text).not.toMatch(/https?:\/\//);
+    expect(TEMPLATES["sign-in-code"].links).toEqual([]);
+  });
+
+  it("shows the code and its lifetime", () => {
+    if (sample?.template !== "sign-in-code") throw new Error("missing sample");
+    const { subject, text } = renderTemplate(sample.template, sample.data);
+    expect(subject).toBe("Your SGA sign-in code");
+    expect(text).toContain("Your SGA sign-in code is 123456.");
+    expect(text).toContain("It expires in 10 minutes.");
+  });
+
+  it("rejects a code that is not six digits", () => {
+    expect(
+      prepareTemplate("sign-in-code", { otp: "12345", expiresMinutes: 10 }),
+    ).toEqual({ ok: false, paths: ["otp"] });
   });
 });
 
@@ -101,13 +172,20 @@ describe("schemas", () => {
     expect(prepared.ok).toBe(false);
   });
 
-  it("rejects a 101-character name", () => {
-    const prepared = prepareTemplate("verify-email", {
-      name: "n".repeat(101),
+  it.each([
+    ["a 101-character name", "n".repeat(101)],
+    ["a name with a line break", "Ada\r\nBcc: x@example.com"],
+    ["a blank name", "   "],
+  ])("greets without the name for %s", (_label, badName) => {
+    const prepared = prepareTemplate("reset-password", {
+      name: badName,
       url,
       expiresInMinutes: 60,
     });
-    expect(prepared).toEqual({ ok: false, paths: ["name"] });
+    if (!prepared.ok) throw new Error("reset mail did not parse");
+    expect(prepared.content.text).toContain("Hi,");
+    expect(prepared.content.text).not.toContain("Bcc:");
+    expect(prepared.content.subject).not.toContain("\n");
   });
 
   it("rejects a name with a line break", () => {
@@ -125,6 +203,38 @@ describe("schemas", () => {
       expiresInMinutes: 60,
     });
     expect(JSON.stringify(prepared)).not.toContain("secret-value");
+  });
+
+  it("rejects a security alert with no items", () => {
+    const prepared = prepareTemplate("security-alert", {
+      checkedAt: new Date(),
+      items: [],
+    });
+    expect(prepared).toEqual({ ok: false, paths: ["items"] });
+  });
+
+  it("rejects a security alert item with an unknown rule", () => {
+    const prepared = prepareTemplate("security-alert", {
+      checkedAt: new Date(),
+      items: [{ rule: "nope", count: 1 }],
+    });
+    expect(prepared).toEqual({ ok: false, paths: ["items.0.rule"] });
+  });
+
+  it("uses the item's headline for one alert and a count for several", () => {
+    const one = renderTemplate("security-alert", {
+      checkedAt: new Date(),
+      items: [{ rule: "login-failed-spike", count: 51 }],
+    });
+    expect(one.subject).toBe("SGA Auth: failed sign-in spike");
+    const many = renderTemplate("security-alert", {
+      checkedAt: new Date(),
+      items: [
+        { rule: "login-failed-spike", count: 51 },
+        { rule: "account-locked-spike", count: 6 },
+      ],
+    });
+    expect(many.subject).toBe("SGA Auth security alert: 2 conditions");
   });
 
   it("throws from renderTemplate on bad data", () => {

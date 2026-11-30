@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { betterAuth } from "better-auth";
@@ -6,7 +6,9 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { AUDIT_CATALOG, AUDIT_EVENT_TYPES } from "@/lib/audit";
 import { APP_ROUTE_AUDIT, AUTH_ENDPOINT_AUDIT } from "@/lib/audit-routes";
 import { buildAuthOptions } from "@/lib/auth/options";
+import { testLockout } from "@/test/lockout-options";
 import { buildAuthPlugins } from "@/lib/auth/plugins";
+import { createMemoryCapStore } from "@/lib/email/caps";
 
 const FIX =
   "add an audit() call and list it in src/lib/audit-routes.ts, or classify it as exempt with a reason";
@@ -55,14 +57,35 @@ function authEndpoints() {
       prisma,
       baseURL: "http://localhost:3000",
       secret: "s".repeat(32),
+      lockout: testLockout(),
     }),
     plugins: buildAuthPlugins({
       signupAllowlist: {
         domains: new Set(["northeastern.edu"]),
         emails: new Set(),
       },
+      passkey: {
+        rpID: "localhost",
+        rpName: "Test",
+        origin: "http://localhost:3000",
+      },
       prisma,
       issuer: "http://localhost:3000",
+      secret: "s".repeat(32),
+      sgauthEnv: "local",
+      mailer: testLockout().mailer,
+      // On, so the table covers every endpoint the flag can add.
+      emailOtp: {
+        prisma,
+        settings: { dailyCap: 100 },
+        rateLimiter: {
+          check: async () => ({ allowed: true, retryAfterSeconds: 0 }),
+        },
+        capStore: createMemoryCapStore(),
+        mailer: testLockout().mailer,
+        deviceCookie: testLockout().deviceCookie,
+        logger: { info() {}, warn() {}, error() {} },
+      },
     }),
   });
   return Object.values(auth.api).flatMap((endpoint) => {
@@ -114,12 +137,24 @@ describe("audit coverage: App Router files", () => {
   it("emits every listed event from each audited file", () => {
     for (const [path, entry] of Object.entries(APP_ROUTE_AUDIT)) {
       if (entry.kind !== "audited") continue;
-      const source = read(path);
+      const source = [path, ...(entry.emittedIn ?? [])].map(read).join("\n");
       expect(source, `${path} has no audit() call`).toContain("audit(");
       expect(
         missingLiterals(source, entry.events),
         `${path} does not mention every listed event`,
       ).toEqual([]);
+    }
+  });
+
+  it("lists only emittedIn modules that exist", () => {
+    for (const [path, entry] of Object.entries(APP_ROUTE_AUDIT)) {
+      if (entry.kind !== "audited") continue;
+      for (const emitter of entry.emittedIn ?? []) {
+        expect(
+          existsSync(join(process.cwd(), emitter)),
+          `${path}: ${emitter}`,
+        ).toBe(true);
+      }
     }
   });
 

@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCESS_REQUEST_VIEWER_KEYS,
   GLOBAL_ACTIONS,
   USER_ACTIONS,
   can,
+  canActOnTransfer,
+  canSubmitAccessRequest,
+  canUpdateOwnProfile,
+  canViewAccessRequests,
+  canUseProducts,
+  canViewLeadershipResources,
+  canUseWhoIs,
+  canViewOrgChart,
   type AuthzDenialReason,
   type AuthzSubject,
   type UserAction,
@@ -52,6 +61,13 @@ const adminSelfProtected: Row = [
   "allow",
   "PRIMARY_ADMIN_PROTECTED",
 ];
+// BT13: another admin may not do these to the Primary Admin.
+const adminPaProtected: Row = [
+  "allow",
+  "allow",
+  "allow",
+  "PRIMARY_ADMIN_PROTECTED",
+];
 const paSelfProtected: Row = [
   "SELF_MODIFICATION",
   "allow",
@@ -67,16 +83,23 @@ const MATRIX: Record<ActorName, Partial<Record<UserAction, Row>>> = {
   ),
   admin: {
     grantAdmin: adminSelfProtected,
-    revokeAdmin: adminSelfProtected,
+    // BT4: only the Primary Admin revokes another admin.
+    revokeAdmin: [
+      "SELF_MODIFICATION",
+      "allow",
+      "PRIMARY_ADMIN_REQUIRED",
+      "PRIMARY_ADMIN_PROTECTED",
+    ],
     deactivate: adminSelfProtected,
     reactivate: adminSelfProtected,
     delete: adminSelfProtected,
+    // Self-assignment is allowed on purpose: see docs/ADMIN-API.md (BT27).
     assignPosition: all("allow"),
     unassignPosition: all("allow"),
-    updateProfile: all("allow"),
-    revokeSessions: all("allow"),
-    unlock: all("allow"),
-    resendInvite: all("allow"),
+    updateProfile: adminPaProtected,
+    revokeSessions: adminPaProtected,
+    unlock: adminPaProtected,
+    resendInvite: adminPaProtected,
     changeEmail: [
       "PRIMARY_ADMIN_REQUIRED",
       "allow",
@@ -203,6 +226,352 @@ describe("can(): edge cases", () => {
       // @ts-expect-error a user action requires a target; this is the runtime guard
       can(admin, "deactivate"),
     ).toThrow("can(): deactivate requires a target");
+  });
+});
+
+describe("canActOnTransfer()", () => {
+  const initiatorPa = subject("from", { isAdmin: true, isPrimaryAdmin: true });
+  // The sender after another path (break-glass) took the role from them.
+  const initiatorNoLongerPa = subject("from", { isAdmin: true });
+  const recipient = subject("to", { isAdmin: true });
+  const thirdAdmin = subject("third", { isAdmin: true });
+  const deactivatedRecipient = subject("to", {
+    isAdmin: true,
+    status: "DEACTIVATED",
+  });
+  const recipientNoLongerAdmin = subject("to");
+  const transfer = { fromUserId: "from", toUserId: "to" };
+
+  const actors = {
+    "the initiating Primary Admin": initiatorPa,
+    "an initiator who is no longer Primary Admin": initiatorNoLongerPa,
+    "the recipient": recipient,
+    "a third admin": thirdAdmin,
+    "a deactivated recipient": deactivatedRecipient,
+    "a recipient who lost admin": recipientNoLongerAdmin,
+  } as const;
+  type ActorName = keyof typeof actors;
+  type Outcome = "allow" | AuthzDenialReason;
+
+  const EXPECTED: Record<
+    ActorName,
+    Record<"accept" | "decline" | "cancel", Outcome>
+  > = {
+    "the initiating Primary Admin": {
+      accept: "NOT_TRANSFER_RECIPIENT",
+      decline: "NOT_TRANSFER_RECIPIENT",
+      cancel: "allow",
+    },
+    "an initiator who is no longer Primary Admin": {
+      accept: "NOT_TRANSFER_RECIPIENT",
+      decline: "NOT_TRANSFER_RECIPIENT",
+      cancel: "NOT_TRANSFER_INITIATOR",
+    },
+    "the recipient": {
+      accept: "allow",
+      decline: "allow",
+      cancel: "NOT_TRANSFER_INITIATOR",
+    },
+    "a third admin": {
+      accept: "NOT_TRANSFER_RECIPIENT",
+      decline: "NOT_TRANSFER_RECIPIENT",
+      cancel: "NOT_TRANSFER_INITIATOR",
+    },
+    "a deactivated recipient": {
+      accept: "ACTOR_INACTIVE",
+      decline: "ACTOR_INACTIVE",
+      cancel: "ACTOR_INACTIVE",
+    },
+    "a recipient who lost admin": {
+      accept: "NOT_ADMIN",
+      decline: "NOT_ADMIN",
+      cancel: "NOT_ADMIN",
+    },
+  };
+
+  const cases = (Object.keys(EXPECTED) as ActorName[]).flatMap((name) =>
+    (["accept", "decline", "cancel"] as const).map(
+      (action) => [name, action, EXPECTED[name][action]] as const,
+    ),
+  );
+
+  it.each(cases)("%s > %s: %s", (name, action, expected) => {
+    expect(canActOnTransfer(actors[name], transfer, action)).toEqual(
+      expected === "allow"
+        ? { allowed: true }
+        : { allowed: false, reason: expected },
+    );
+  });
+});
+
+describe("canUpdateOwnProfile", () => {
+  it("lets an active user edit their own profile", () => {
+    expect(canUpdateOwnProfile(user, user.id)).toEqual({ allowed: true });
+  });
+
+  it("denies editing another user's profile", () => {
+    expect(canUpdateOwnProfile(user, otherUser.id)).toEqual({
+      allowed: false,
+      reason: "NOT_SELF",
+    });
+  });
+
+  it("does not let an admin use it on someone else", () => {
+    expect(canUpdateOwnProfile(admin, otherUser.id)).toEqual({
+      allowed: false,
+      reason: "NOT_SELF",
+    });
+  });
+
+  it("denies an inactive actor, even on their own profile", () => {
+    expect(canUpdateOwnProfile(deactivatedAdmin, deactivatedAdmin.id)).toEqual({
+      allowed: false,
+      reason: "ACTOR_INACTIVE",
+    });
+  });
+});
+
+describe("canViewOrgChart", () => {
+  it("lets an active non-admin view the chart", () => {
+    expect(canViewOrgChart(user)).toEqual({ allowed: true });
+  });
+
+  it("lets an active admin view the chart", () => {
+    expect(canViewOrgChart(admin)).toEqual({ allowed: true });
+  });
+
+  it("denies deactivated and deleted actors", () => {
+    for (const status of ["DEACTIVATED", "DELETED"] as const) {
+      expect(canViewOrgChart(subject("gone", { status }))).toEqual({
+        allowed: false,
+        reason: "ACTOR_INACTIVE",
+      });
+    }
+  });
+});
+
+describe("canUseWhoIs", () => {
+  it("lets an active non-admin and an active admin use it", () => {
+    expect(canUseWhoIs(user)).toEqual({ allowed: true });
+    expect(canUseWhoIs(admin)).toEqual({ allowed: true });
+  });
+
+  it("denies deactivated and deleted actors", () => {
+    for (const status of ["DEACTIVATED", "DELETED"] as const) {
+      expect(canUseWhoIs(subject("gone", { status }))).toEqual({
+        allowed: false,
+        reason: "ACTOR_INACTIVE",
+      });
+    }
+  });
+});
+
+describe("canSubmitAccessRequest", () => {
+  const listed = ["president", "vp-finance"];
+
+  it("allows a holder of a listed position", () => {
+    expect(canSubmitAccessRequest(user, ["president"], listed)).toEqual({
+      allowed: true,
+    });
+  });
+
+  it("allows a holder of several positions when only one is listed", () => {
+    expect(
+      canSubmitAccessRequest(user, ["senator", "vp-finance", "member"], listed),
+    ).toEqual({ allowed: true });
+  });
+
+  it("denies a user who holds no positions", () => {
+    expect(canSubmitAccessRequest(user, [], listed)).toEqual({
+      allowed: false,
+      reason: "NOT_ACCESS_SUBMITTER",
+    });
+  });
+
+  it("denies a user whose positions are all unlisted", () => {
+    expect(canSubmitAccessRequest(user, ["senator", "member"], listed)).toEqual(
+      { allowed: false, reason: "NOT_ACCESS_SUBMITTER" },
+    );
+  });
+
+  it("denies everyone when the list is empty", () => {
+    expect(canSubmitAccessRequest(user, ["president"], [])).toEqual({
+      allowed: false,
+      reason: "NOT_ACCESS_SUBMITTER",
+    });
+  });
+
+  it("denies an inactive actor who holds a listed position", () => {
+    for (const status of ["DEACTIVATED", "DELETED"] as const) {
+      expect(
+        canSubmitAccessRequest(
+          subject("gone", { status }),
+          ["president"],
+          ["president"],
+        ),
+      ).toEqual({ allowed: false, reason: "ACTOR_INACTIVE" });
+    }
+  });
+
+  it("grants an admin nothing without a listed position", () => {
+    expect(canSubmitAccessRequest(pa, ["senator"], listed)).toEqual({
+      allowed: false,
+      reason: "NOT_ACCESS_SUBMITTER",
+    });
+    expect(canSubmitAccessRequest(admin, [], listed)).toEqual({
+      allowed: false,
+      reason: "NOT_ACCESS_SUBMITTER",
+    });
+  });
+
+  it("matches keys exactly, with no case folding", () => {
+    expect(canSubmitAccessRequest(user, ["VP-Finance"], listed)).toEqual({
+      allowed: false,
+      reason: "NOT_ACCESS_SUBMITTER",
+    });
+  });
+});
+
+describe("canViewAccessRequests", () => {
+  it("allows a holder of each viewer position on its own", () => {
+    for (const key of ACCESS_REQUEST_VIEWER_KEYS) {
+      expect(canViewAccessRequests(user, [key])).toEqual({ allowed: true });
+    }
+  });
+
+  it("allows a viewer position mixed with others", () => {
+    expect(
+      canViewAccessRequests(user, ["senator", "information-manager", "member"]),
+    ).toEqual({ allowed: true });
+  });
+
+  it("denies a user with no positions or only unrelated ones", () => {
+    for (const held of [[], ["senator", "president"]]) {
+      expect(canViewAccessRequests(user, held)).toEqual({
+        allowed: false,
+        reason: "NOT_ACCESS_VIEWER",
+      });
+    }
+  });
+
+  it("grants an admin and the Primary Admin nothing without a viewer position", () => {
+    for (const actor of [admin, pa]) {
+      expect(canViewAccessRequests(actor, ["senator"])).toEqual({
+        allowed: false,
+        reason: "NOT_ACCESS_VIEWER",
+      });
+    }
+  });
+
+  it("matches keys exactly, with no case folding", () => {
+    expect(canViewAccessRequests(user, ["Information-Manager"])).toEqual({
+      allowed: false,
+      reason: "NOT_ACCESS_VIEWER",
+    });
+  });
+
+  it("denies an inactive actor who holds a viewer position", () => {
+    for (const status of ["DEACTIVATED", "DELETED"] as const) {
+      expect(
+        canViewAccessRequests(subject("gone", { status }), [
+          "information-manager",
+        ]),
+      ).toEqual({ allowed: false, reason: "ACTOR_INACTIVE" });
+    }
+  });
+});
+
+describe("canViewLeadershipResources", () => {
+  const leader = { isLeadership: true };
+  const notLeader = { isLeadership: false };
+
+  it("lets an active leader view", () => {
+    expect(canViewLeadershipResources(user, leader)).toEqual({ allowed: true });
+  });
+
+  it("denies an active non-leader", () => {
+    expect(canViewLeadershipResources(user, notLeader)).toEqual({
+      allowed: false,
+      reason: "NOT_LEADERSHIP",
+    });
+  });
+
+  it("does not let admin status stand in for a leadership position", () => {
+    expect(canViewLeadershipResources(admin, notLeader)).toEqual({
+      allowed: false,
+      reason: "NOT_LEADERSHIP",
+    });
+  });
+
+  it("denies deactivated and deleted leaders", () => {
+    for (const status of ["DEACTIVATED", "DELETED"] as const) {
+      expect(
+        canViewLeadershipResources(subject("gone", { status }), leader),
+      ).toEqual({ allowed: false, reason: "ACTOR_INACTIVE" });
+    }
+  });
+});
+
+describe("canUseProducts", () => {
+  const on = { slackMandateEnabled: true };
+  const off = { slackMandateEnabled: false };
+  const viewer = (isLeadership: boolean, hasSlackIdentity: boolean) => ({
+    isLeadership,
+    hasSlackIdentity,
+  });
+
+  it("allows every leader and link combination while the flag is off", () => {
+    for (const isLeadership of [true, false]) {
+      for (const hasLink of [true, false]) {
+        expect(
+          canUseProducts(user, viewer(isLeadership, hasLink), off),
+        ).toEqual({ allowed: true });
+      }
+    }
+  });
+
+  it("never blocks a non-leader, with or without a Slack link", () => {
+    for (const hasLink of [true, false]) {
+      expect(canUseProducts(user, viewer(false, hasLink), on)).toEqual({
+        allowed: true,
+      });
+    }
+  });
+
+  it("allows a leader with a linked Slack account", () => {
+    expect(canUseProducts(user, viewer(true, true), on)).toEqual({
+      allowed: true,
+    });
+  });
+
+  it("blocks a leader without a linked Slack account", () => {
+    expect(canUseProducts(user, viewer(true, false), on)).toEqual({
+      allowed: false,
+      reason: "SLACK_LINK_REQUIRED",
+    });
+  });
+
+  it("does not let admin status stand in for the Slack link", () => {
+    for (const actor of [admin, pa]) {
+      expect(canUseProducts(actor, viewer(true, false), on)).toEqual({
+        allowed: false,
+        reason: "SLACK_LINK_REQUIRED",
+      });
+    }
+  });
+
+  it("denies deactivated and deleted users first, flag on or off", () => {
+    for (const status of ["DEACTIVATED", "DELETED"] as const) {
+      for (const policy of [on, off]) {
+        expect(
+          canUseProducts(
+            subject("gone", { status }),
+            viewer(false, false),
+            policy,
+          ),
+        ).toEqual({ allowed: false, reason: "ACTOR_INACTIVE" });
+      }
+    }
   });
 });
 

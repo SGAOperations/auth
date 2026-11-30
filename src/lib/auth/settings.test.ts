@@ -30,7 +30,7 @@ describe("resolveBaseURL", () => {
 
   it("resolves dev to the fixed URL", () => {
     expect(resolveBaseURL({ sgauthEnv: "dev" })).toBe(
-      "https://auth-dev.northeasternsga.com",
+      "https://dev.auth.northeasternsga.com",
     );
   });
 
@@ -48,7 +48,7 @@ describe("resolveBaseURL", () => {
 
   it("never reads Vercel URLs for dev", () => {
     expect(resolveBaseURL(inputWithThrowingVercelFields("dev"))).toBe(
-      "https://auth-dev.northeasternsga.com",
+      "https://dev.auth.northeasternsga.com",
     );
   });
 
@@ -148,6 +148,51 @@ describe("parseAuthEnv", () => {
       BETTER_AUTH_SECRET: SECRET,
     });
     expect(result).not.toHaveProperty("trustedOrigins");
+  });
+});
+
+describe("parseAuthEnv secrets", () => {
+  const NEW = "n".repeat(32);
+  const OLD = "o".repeat(32);
+  const base = { SGAUTH_ENV: "local", BETTER_AUTH_SECRET: SECRET };
+
+  it("signs with the single secret when no versions are set", () => {
+    const result = parseAuthEnv(base);
+    expect(result.secret).toBe(SECRET);
+    expect(result.legacySecret).toBe(SECRET);
+    expect(result.secrets).toBeUndefined();
+  });
+
+  it("treats an empty BETTER_AUTH_SECRETS as unset", () => {
+    const result = parseAuthEnv({ ...base, BETTER_AUTH_SECRETS: "" });
+    expect(result.secrets).toBeUndefined();
+    expect(result.secret).toBe(SECRET);
+  });
+
+  it("signs with the first version and keeps the legacy secret to decrypt", () => {
+    const result = parseAuthEnv({
+      ...base,
+      BETTER_AUTH_SECRETS: `2:${NEW},1:${OLD}`,
+    });
+    expect(result.secrets).toEqual([
+      { version: 2, value: NEW },
+      { version: 1, value: OLD },
+    ]);
+    expect(result.secret).toBe(NEW);
+    expect(result.legacySecret).toBe(SECRET);
+  });
+
+  it("refuses a bad entry by position, never echoing the value", () => {
+    const bad = "t".repeat(31);
+    let message = "";
+    try {
+      parseAuthEnv({ ...base, BETTER_AUTH_SECRETS: `1:${NEW},2:${bad}` });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/Invalid auth environment:/);
+    expect(message).toContain("BETTER_AUTH_SECRETS: entry #2");
+    expect(message).not.toContain(bad);
   });
 });
 
@@ -265,5 +310,93 @@ describe("parseAuthEnv gates", () => {
     expect(message).toMatch(/Invalid auth environment:/);
     expect(message).toContain("SGAUTH_SIGNUP_ALLOWLIST: invalid entry #1");
     expect(message).not.toContain(secretish);
+  });
+});
+
+describe("parseAuthEnv passkey", () => {
+  const base = { BETTER_AUTH_SECRET: SECRET, SGAUTH_PREVIEW_GATE: "off" };
+
+  it.each([
+    ["production", "auth.northeasternsga.com", "https://"],
+    ["dev", "dev.auth.northeasternsga.com", "https://"],
+    ["local", "auth.sga.localhost", "http://"],
+  ])("uses the auth host as the relying party in %s", (env, host, scheme) => {
+    expect(parseAuthEnv({ ...base, SGAUTH_ENV: env }).passkey).toEqual({
+      rpID: host,
+      rpName: "Northeastern SGA",
+      origin: `${scheme}${host}${env === "local" ? ":3000" : ""}`,
+    });
+  });
+
+  it("uses the per-deployment host in a preview", () => {
+    const { passkey } = parseAuthEnv({
+      ...base,
+      SGAUTH_ENV: "preview",
+      VERCEL_BRANCH_URL: "branch-abc.vercel.app",
+    });
+    expect(passkey.rpID).toBe("branch-abc.vercel.app");
+    expect(passkey.origin).toBe("https://branch-abc.vercel.app");
+  });
+
+  it.each(["production", "dev", "local"])(
+    "never uses the parent domain as the relying party in %s",
+    (env) => {
+      const { passkey } = parseAuthEnv({ ...base, SGAUTH_ENV: env });
+      expect(passkey.rpID).not.toBe("northeasternsga.com");
+    },
+  );
+});
+
+describe("parseAuthEnv email OTP", () => {
+  const base = { SGAUTH_ENV: "local", BETTER_AUTH_SECRET: SECRET };
+
+  it("is disabled with a cap of 100 when both variables are absent", () => {
+    expect(parseAuthEnv(base).emailOtp).toEqual({
+      enabled: false,
+      dailyCap: 100,
+    });
+  });
+
+  it("treats empty strings as unset", () => {
+    expect(
+      parseAuthEnv({
+        ...base,
+        SGAUTH_EMAIL_OTP_ENABLED: "",
+        SGAUTH_EMAIL_OTP_DAILY_CAP: "",
+      }).emailOtp,
+    ).toEqual({ enabled: false, dailyCap: 100 });
+  });
+
+  it("is enabled by exactly true", () => {
+    expect(
+      parseAuthEnv({ ...base, SGAUTH_EMAIL_OTP_ENABLED: "true" }).emailOtp
+        .enabled,
+    ).toBe(true);
+  });
+
+  it("is disabled by false", () => {
+    expect(
+      parseAuthEnv({ ...base, SGAUTH_EMAIL_OTP_ENABLED: "false" }).emailOtp
+        .enabled,
+    ).toBe(false);
+  });
+
+  it("fails startup on any other flag value, naming the variable", () => {
+    expect(() =>
+      parseAuthEnv({ ...base, SGAUTH_EMAIL_OTP_ENABLED: "yes" }),
+    ).toThrow(/SGAUTH_EMAIL_OTP_ENABLED/);
+  });
+
+  it("reads the cap", () => {
+    expect(
+      parseAuthEnv({ ...base, SGAUTH_EMAIL_OTP_DAILY_CAP: "25" }).emailOtp
+        .dailyCap,
+    ).toBe(25);
+  });
+
+  it("rejects a cap of 0, naming the variable", () => {
+    expect(() =>
+      parseAuthEnv({ ...base, SGAUTH_EMAIL_OTP_DAILY_CAP: "0" }),
+    ).toThrow(/SGAUTH_EMAIL_OTP_DAILY_CAP/);
   });
 });

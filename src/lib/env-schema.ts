@@ -25,14 +25,19 @@ export const serverShape = z.object({
     .default("development"),
   DATABASE_URL: postgresUrl,
   BETTER_AUTH_SECRET: z.string().min(32),
+  // Set only from the first rotation onward; see parseVersionedSecrets.
+  BETTER_AUTH_SECRETS: z.string().optional(),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error", "silent"]).optional(),
   VERCEL_ENV: z.string().optional(),
   VERCEL_BRANCH_URL: z.string().optional(),
   VERCEL_URL: z.string().optional(),
+  VERCEL_GIT_COMMIT_SHA: z.string().optional(),
   SGAUTH_SIGNUP_ALLOWLIST: z.string().optional(),
   SGAUTH_PREVIEW_GATE_PASSWORD: z.string().min(16).optional(),
   SGAUTH_PREVIEW_GATE: z.enum(["on", "off"]).optional(),
-  SGAUTH_CSP_MODE: z.enum(CSP_MODES).default("report-only"),
+  // Unset means `enforce` in production and `report-only` elsewhere (BT19);
+  // serverSchema fills it in. An explicit value always wins.
+  SGAUTH_CSP_MODE: z.enum(CSP_MODES).optional(),
   // Declared only to be refused: Better Auth reads it straight from the
   // environment, which would bypass the product registry.
   BETTER_AUTH_TRUSTED_ORIGINS: z.string().optional(),
@@ -44,11 +49,38 @@ export const serverShape = z.object({
     .min(1)
     .max(100_000)
     .default(500),
+  // Sign-in by emailed code (docs/runbooks/email-otp.md). Off unless the value
+  // is exactly "true"; any other value fails startup.
+  SGAUTH_EMAIL_OTP_ENABLED: z.enum(["true", "false"]).default("false"),
+  SGAUTH_EMAIL_OTP_DAILY_CAP: z.coerce.number().int().positive().default(100),
   UPSTASH_REDIS_REST_URL: z.url().optional(),
   UPSTASH_REDIS_REST_TOKEN: z.string().optional(),
   POSTHOG_KEY: z.string().optional(),
   POSTHOG_HOST: z.url().optional(),
+  POSTHOG_DISABLED: z.enum(["true", "false"]).optional(),
   CRON_SECRET: z.string().min(32).optional(),
+  // The Aplio dual-write window (docs/runbooks/aplio-import.md). Both set, or
+  // the endpoint answers 404. The offset is required so the instant is exact.
+  APLIO_DUAL_WRITE_SECRET: z.string().min(32).optional(),
+  APLIO_READ_CUTOVER_AT: z.iso.datetime({ offset: true }).optional(),
+  // SGAuth's own Slack app, for Connect Slack on the account page (#314), and
+  // the one workspace whose accounts may be linked. Unset hides the button;
+  // products can still link through their slash commands (#313).
+  SLACK_CLIENT_ID: z.string().min(1).optional(),
+  SLACK_CLIENT_SECRET: z.string().min(1).optional(),
+  SLACK_TEAM_ID: z
+    .string()
+    .regex(/^T[A-Z0-9]{2,20}$/)
+    .optional(),
+  // The SGAssist bot's signing secret, for verifying inbound slash-command
+  // requests (#341). Standalone on purpose: SGAssist may be a different Slack
+  // app from the one above, so it is not in the all-or-none Slack group.
+  // Unset means every Slack command request is refused.
+  SLACK_SIGNING_SECRET: z.string().min(1).optional(),
+  // The leadership Slack-link mandate (docs/runbooks/slack-mandate.md). A policy
+  // change, so it ships off. Off unless the value is exactly "true"; any other
+  // value fails startup.
+  SGAUTH_SLACK_MANDATE_ENABLED: z.enum(["true", "false"]).default("false"),
   SEED_PRIMARY_ADMIN_EMAIL: z
     .string()
     .trim()
@@ -63,13 +95,54 @@ export const serverShape = z.object({
 export const authEnvSchema = serverShape.pick({
   SGAUTH_ENV: true,
   BETTER_AUTH_SECRET: true,
+  BETTER_AUTH_SECRETS: true,
   VERCEL_ENV: true,
   VERCEL_BRANCH_URL: true,
   VERCEL_URL: true,
   SGAUTH_SIGNUP_ALLOWLIST: true,
   SGAUTH_PREVIEW_GATE_PASSWORD: true,
   SGAUTH_PREVIEW_GATE: true,
+  SGAUTH_EMAIL_OTP_ENABLED: true,
+  SGAUTH_EMAIL_OTP_DAILY_CAP: true,
 });
+
+export interface VersionedSecret {
+  version: number;
+  value: string;
+}
+
+const SECRET_MIN_LENGTH = 32;
+
+/**
+ * Parses `BETTER_AUTH_SECRETS`: `<version>:<secret>` entries, comma-separated,
+ * current first. Errors name the entry by position and never carry a value.
+ */
+export function parseVersionedSecrets(raw: string): VersionedSecret[] {
+  const seen = new Set<number>();
+  return raw.split(",").map((part, index) => {
+    const entry = part.trim();
+    const fail = (reason: string) =>
+      new Error(`entry #${index + 1}: ${reason}`);
+    const separator = entry.indexOf(":");
+    if (separator === -1) {
+      throw fail('expected "<version>:<secret>"');
+    }
+    const versionText = entry.slice(0, separator).trim();
+    if (!/^\d{1,9}$/.test(versionText)) {
+      throw fail("the version must be a non-negative integer");
+    }
+    const version = Number(versionText);
+    if (seen.has(version)) {
+      throw fail("the version is used by an earlier entry");
+    }
+    seen.add(version);
+    const value = entry.slice(separator + 1).trim();
+    if (value.length < SECRET_MIN_LENGTH) {
+      throw fail(`the secret must be at least ${SECRET_MIN_LENGTH} characters`);
+    }
+    return { version, value };
+  });
+}
 
 // A service is configured completely or not at all. Consumer tickets that
 // need a service make its keys required.
@@ -77,6 +150,8 @@ const SERVICE_GROUPS = [
   ["RESEND_API_KEY", "RESEND_FROM_EMAIL"],
   ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"],
   ["POSTHOG_KEY", "POSTHOG_HOST"],
+  ["APLIO_DUAL_WRITE_SECRET", "APLIO_READ_CUTOVER_AT"],
+  ["SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET", "SLACK_TEAM_ID"],
   // Not a service: the local seed's Primary Admin credentials.
   ["SEED_PRIMARY_ADMIN_EMAIL", "SEED_PRIMARY_ADMIN_PASSWORD"],
 ] as const;
@@ -100,7 +175,12 @@ const REQUIRED_IN: Partial<
   CRON_SECRET: ["production", "dev"],
 };
 
-export const serverSchema = serverShape.superRefine((env, ctx) => {
+/** The CSP mode for an environment that does not set SGAUTH_CSP_MODE. */
+export function defaultCspMode(sgauthEnv: SgauthEnv): CspMode {
+  return sgauthEnv === "production" ? "enforce" : "report-only";
+}
+
+const refinedServerShape = serverShape.superRefine((env, ctx) => {
   for (const [key, envs] of Object.entries(REQUIRED_IN)) {
     const name = key as keyof typeof REQUIRED_IN;
     if (env[name] === undefined && envs.includes(env.SGAUTH_ENV)) {
@@ -108,6 +188,18 @@ export const serverSchema = serverShape.superRefine((env, ctx) => {
         code: "custom",
         path: [name],
         message: `required when SGAUTH_ENV=${env.SGAUTH_ENV}`,
+      });
+    }
+  }
+
+  if (env.BETTER_AUTH_SECRETS !== undefined) {
+    try {
+      parseVersionedSecrets(env.BETTER_AUTH_SECRETS);
+    } catch (error) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["BETTER_AUTH_SECRETS"],
+        message: (error as Error).message,
       });
     }
   }
@@ -133,6 +225,19 @@ export const serverSchema = serverShape.superRefine((env, ctx) => {
     }
   }
 
+  // With the Slack app unset no leader could ever satisfy the gate.
+  if (
+    env.SGAUTH_SLACK_MANDATE_ENABLED === "true" &&
+    env.SLACK_CLIENT_ID === undefined
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["SGAUTH_SLACK_MANDATE_ENABLED"],
+      message:
+        "requires the Slack app (SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, SLACK_TEAM_ID)",
+    });
+  }
+
   for (const group of SERVICE_GROUPS) {
     const isSet = group.some((key) => env[key] !== undefined);
     if (!isSet) continue;
@@ -148,7 +253,12 @@ export const serverSchema = serverShape.superRefine((env, ctx) => {
   }
 });
 
-export type ServerEnv = z.infer<typeof serverSchema>;
+export const serverSchema = refinedServerShape.transform((env) => ({
+  ...env,
+  SGAUTH_CSP_MODE: env.SGAUTH_CSP_MODE ?? defaultCspMode(env.SGAUTH_ENV),
+}));
+
+export type ServerEnv = z.output<typeof serverSchema>;
 
 // No NEXT_PUBLIC_* variable exists yet.
 export const publicSchema = z.object({});

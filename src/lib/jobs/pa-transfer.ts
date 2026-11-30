@@ -1,33 +1,42 @@
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
-import { writeAuditEvent } from "@/lib/audit";
+import { writeAuditEvent, type TransferCancelReason } from "@/lib/audit";
+import { cancelOpenEmailChangeRequests } from "@/lib/email-change/cancel";
+import { recipientIneligibility } from "@/lib/jobs/pa-transfer-machine";
 import { logger } from "@/lib/log";
 import { prisma } from "@/lib/prisma";
 
-// Database side of the Primary Admin transfer: executes a COOLING transfer
-// whose window has ended, and expires a PENDING_ACCEPTANCE one nobody accepted.
-// Initiate, accept and cancel belong to the transfer service.
+// Database side of the Primary Admin transfer that the scheduled job owns:
+// executes a COOLING transfer whose window has ended, expires a
+// PENDING_ACCEPTANCE one nobody accepted, and cancels one whose recipient is no
+// longer an eligible admin (active, admin and MFA-enrolled). Initiate,
+// accept, decline and cancel are the user actions in pa-transfer-actions.ts,
+// which reuse the helpers exported here.
 //
-// Concurrency: each transfer is claimed with FOR UPDATE SKIP LOCKED inside its
-// own transaction, and everything is decided while that lock is held. A second
-// run either skips the row or, once the first commits, no longer matches the
-// status it selects on, so a transfer is acted on once.
+// Concurrency: the job claims each transfer with FOR UPDATE SKIP LOCKED inside
+// its own transaction, and everything is decided while that lock is held. A
+// second run either skips the row or, once the first commits, no longer matches
+// the status it selects on, so a transfer is acted on once. A user action takes
+// the same row lock with a blocking FOR UPDATE (lockTransfer), so it waits for
+// a running job and then re-reads the row.
 
 /** Caps one run; the one-in-flight index means one pending row is the norm. */
 const MAX_PER_RUN = 5;
 
 export type TransferNotice = {
-  kind: "completed" | "cancelled" | "expired";
+  kind: "initiated" | "accepted" | "cancelled" | "completed" | "expired";
   transferId: string;
   fromUserId: string;
   toUserId: string;
-  reason?: string;
+  reason?: TransferCancelReason;
+  /** The raw cancel token, on `accepted` only. It is mailed and never logged. */
+  cancelToken?: string;
 };
 
 /** Called after the state change commits. */
 export type TransferNotifier = (notice: TransferNotice) => Promise<void> | void;
 
-type Tx = Prisma.TransactionClient;
+export type Tx = Prisma.TransactionClient;
 
 type ClaimedTransfer = Prisma.PrimaryAdminTransferGetPayload<{
   include: { fromUser: true; toUser: true };
@@ -60,11 +69,42 @@ export type PaTransferResult = {
   notifyFailures: number;
 };
 
-const logOnlyNotifier: TransferNotifier = (notice) => {
-  logger.info("pa_transfer.notification_pending", { ...notice });
+// Loaded on the first notice: the notifier builds the mailer, which reads the
+// whole environment, and a run with nothing to announce never needs it.
+const notifyByEmail: TransferNotifier = async (notice) => {
+  const { notifyTransfer } = await import("@/lib/jobs/pa-transfer-notify");
+  await notifyTransfer(notice);
 };
 
 const SYSTEM = { actorType: "SYSTEM" } as const;
+
+type SystemCancelReason = Extract<
+  TransferCancelReason,
+  "recipient_ineligible" | "sender_not_primary_admin"
+>;
+
+/**
+ * The rule the initiate path applies, so the job and initiate cannot drift:
+ * the recipient is active, an admin and MFA-enrolled.
+ */
+function recipientIsEligible(
+  transfer: Pick<ClaimedTransfer, "fromUserId" | "toUser">,
+): boolean {
+  return recipientIneligibility(transfer.toUser, transfer.fromUserId) === null;
+}
+
+async function claimIneligibleInFlight(tx: Tx) {
+  // The recipient test is the one the execute path applies, so a transfer that
+  // would be refused at execution is cancelled as soon as the job sees it. It
+  // mirrors recipientIneligibility minus SELF, which a transfer row cannot have.
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT t."id" FROM "PrimaryAdminTransfer" t
+    JOIN "User" u ON u."id" = t."toUserId"
+    WHERE t."status" IN ('PENDING_ACCEPTANCE', 'COOLING')
+      AND (u."status" <> 'ACTIVE' OR NOT u."isAdmin" OR NOT u."twoFactorEnabled")
+    ORDER BY t."createdAt" LIMIT 1 FOR UPDATE OF t SKIP LOCKED`;
+  return rows[0] ? readTransfer(tx, rows[0].id) : null;
+}
 
 async function claimDueCooling(tx: Tx, now: Date) {
   const rows = await tx.$queryRaw<{ id: string }[]>`
@@ -82,6 +122,11 @@ async function claimStalePending(tx: Tx, now: Date) {
   return rows[0] ? readTransfer(tx, rows[0].id) : null;
 }
 
+/** Takes the row lock a user action holds for its whole transaction. */
+export async function lockTransfer(tx: Tx, id: string): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "PrimaryAdminTransfer" WHERE "id" = ${id} FOR UPDATE`;
+}
+
 function readTransfer(tx: Tx, id: string) {
   return tx.primaryAdminTransfer.findUniqueOrThrow({
     where: { id },
@@ -89,17 +134,18 @@ function readTransfer(tx: Tx, id: string) {
   });
 }
 
-function noticeFor(
+export function noticeFor(
   kind: TransferNotice["kind"],
-  transfer: ClaimedTransfer,
-  reason?: string,
+  transfer: Pick<ClaimedTransfer, "id" | "fromUserId" | "toUserId">,
+  extra: Pick<TransferNotice, "reason" | "cancelToken"> = {},
 ): TransferNotice {
   return {
     kind,
     transferId: transfer.id,
     fromUserId: transfer.fromUserId,
     toUserId: transfer.toUserId,
-    ...(reason ? { reason } : {}),
+    ...(extra.reason ? { reason: extra.reason } : {}),
+    ...(extra.cancelToken ? { cancelToken: extra.cancelToken } : {}),
   };
 }
 
@@ -107,7 +153,7 @@ async function cancelIneligible(
   tx: Tx,
   transfer: ClaimedTransfer,
   now: Date,
-  reason: string,
+  reason: SystemCancelReason,
 ): Promise<TransferNotice> {
   await tx.primaryAdminTransfer.update({
     where: { id: transfer.id },
@@ -115,6 +161,7 @@ async function cancelIneligible(
       status: "CANCELLED",
       cancelledAt: now,
       cancelledById: null,
+      cancelTokenHash: null,
       reason,
     },
   });
@@ -123,8 +170,49 @@ async function cancelIneligible(
     ...SYSTEM,
     targetType: "TRANSFER",
     targetId: transfer.id,
+    metadata: { reason, via: "system" },
   });
-  return noticeFor("cancelled", transfer, reason);
+  return noticeFor("cancelled", transfer, { reason });
+}
+
+/**
+ * Takes the row lock on the in-flight transfer that names `userId` as
+ * recipient, if there is one. Call it before writing that user's row. The job
+ * locks the transfer and then writes the user rows in `execute`, so a caller
+ * that writes the user row first and then asks for the transfer lock can
+ * deadlock against a running job. Blocking, not SKIP LOCKED: the caller waits
+ * for the job and then re-reads.
+ */
+export async function lockInFlightTransferTo(
+  tx: Tx,
+  userId: string,
+): Promise<void> {
+  await tx.$queryRaw`
+    SELECT "id" FROM "PrimaryAdminTransfer"
+    WHERE "toUserId" = ${userId} AND "status" IN ('PENDING_ACCEPTANCE', 'COOLING')
+    FOR UPDATE`;
+}
+
+/**
+ * For the revoke-admin, deactivate and delete paths: inside their transaction,
+ * after they change `userId`, cancel the in-flight transfer that names that
+ * user as recipient if they can no longer receive it. The caller has already
+ * taken the lock with `lockInFlightTransferTo`. Returns the notice to send
+ * after commit, or `null` when there is nothing to cancel.
+ */
+export async function cancelForIneligibleRecipient(
+  tx: Tx,
+  userId: string,
+  now: Date,
+): Promise<TransferNotice | null> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT "id" FROM "PrimaryAdminTransfer"
+    WHERE "toUserId" = ${userId} AND "status" IN ('PENDING_ACCEPTANCE', 'COOLING')
+    FOR UPDATE`;
+  if (!rows[0]) return null;
+  const transfer = await readTransfer(tx, rows[0].id);
+  if (recipientIsEligible(transfer)) return null;
+  return cancelIneligible(tx, transfer, now, "recipient_ineligible");
 }
 
 async function execute(
@@ -149,9 +237,26 @@ async function execute(
   await tx.session.deleteMany({
     where: { userId: { in: [transfer.fromUserId, transfer.toUserId] } },
   });
+  for (const userId of [transfer.fromUserId, transfer.toUserId]) {
+    await writeAuditEvent(tx, {
+      type: "SESSIONS_REVOKED",
+      ...SYSTEM,
+      targetType: "USER",
+      targetId: userId,
+      metadata: { scope: "all" },
+    });
+  }
+  // Both users' standing changed, so no email change they are the target or
+  // requester of may be confirmed under the old standing.
+  await cancelOpenEmailChangeRequests(
+    tx,
+    [transfer.fromUserId, transfer.toUserId],
+    now,
+  );
+  // The cancel link dies with the transfer.
   await tx.primaryAdminTransfer.update({
     where: { id: transfer.id },
-    data: { status: "COMPLETED", completedAt: now },
+    data: { status: "COMPLETED", completedAt: now, cancelTokenHash: null },
   });
   await writeAuditEvent(tx, {
     type: "PA_TRANSFER_COMPLETED",
@@ -184,15 +289,30 @@ async function processOne(
   now: Date,
   hooks: PaTransferHooks,
 ): Promise<TransferNotice | null> {
+  // First, so a transfer to a user who lost admin or was deactivated is
+  // cancelled promptly even when nothing called cancelForIneligibleRecipient.
+  const ineligible = await claimIneligibleInFlight(tx);
+  if (ineligible) {
+    await hooks.afterClaim?.(tx, ineligible);
+    const notice = await cancelIneligible(
+      tx,
+      ineligible,
+      now,
+      "recipient_ineligible",
+    );
+    await hooks.beforeCommit?.(tx);
+    return notice;
+  }
+
   const due = await claimDueCooling(tx, now);
   if (due) {
     await hooks.afterClaim?.(tx, due);
     // Re-read inside the lock: the parties may have changed during cooling.
-    const { fromUser, toUser } = await readTransfer(tx, due.id);
+    const fresh = await readTransfer(tx, due.id);
     let notice: TransferNotice;
-    if (toUser.status !== "ACTIVE" || !toUser.isAdmin) {
+    if (!recipientIsEligible(fresh)) {
       notice = await cancelIneligible(tx, due, now, "recipient_ineligible");
-    } else if (!fromUser.isPrimaryAdmin) {
+    } else if (!fresh.fromUser.isPrimaryAdmin) {
       notice = await cancelIneligible(tx, due, now, "sender_not_primary_admin");
     } else {
       notice = await execute(tx, due, now);
@@ -213,7 +333,7 @@ export async function runPaTransferJob(
   options: PaTransferOptions = {},
 ): Promise<PaTransferResult> {
   const now = options.now ?? new Date();
-  const notify = options.notify ?? logOnlyNotifier;
+  const notify = options.notify ?? notifyByEmail;
   const hooks = options.hooks ?? {};
   const result: PaTransferResult = {
     executed: 0,

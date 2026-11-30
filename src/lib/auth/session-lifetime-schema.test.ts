@@ -4,6 +4,7 @@ import { createEmailVerificationToken } from "better-auth/api";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 import { buildAuthOptions } from "@/lib/auth/options";
+import { testLockout } from "@/test/lockout-options";
 import { SESSION_ABSOLUTE_MAX_AGE_MS } from "@/lib/auth/session-lifetime";
 
 // eslint-disable-next-line no-restricted-syntax -- test-only variable, deliberately outside the app env schema
@@ -22,7 +23,12 @@ describe.skipIf(!url)("session lifetime", () => {
     adapter: new PrismaPg({ connectionString: url }),
   });
   const auth = betterAuth(
-    buildAuthOptions({ prisma, baseURL: BASE_URL, secret: SECRET }),
+    buildAuthOptions({
+      prisma,
+      baseURL: BASE_URL,
+      secret: SECRET,
+      lockout: testLockout(),
+    }),
   );
 
   const rand = Math.random().toString(36).slice(2, 10);
@@ -44,7 +50,10 @@ describe.skipIf(!url)("session lifetime", () => {
     });
     const token = await createEmailVerificationToken(SECRET, email);
     await auth.api.verifyEmail({ query: { token } });
-    return prisma.user.findUniqueOrThrow({ where: { email } });
+    const user = await prisma.user.findUniqueOrThrow({ where: { email } });
+    // Verifying signs the user in; these tests expect to open every session.
+    await prisma.session.deleteMany({ where: { userId: user.id } });
+    return user;
   }
 
   async function signIn(
@@ -142,7 +151,7 @@ describe.skipIf(!url)("session lifetime", () => {
     at(31 * DAY_MS);
     expect(await listSessionsStatus(b.cookie)).toBe(401);
     expect(await getSession(b.cookie)).toBeNull();
-  });
+  }, 30_000);
 
   it("stores the client IP and user agent", async () => {
     const { user } = await signedInUser({

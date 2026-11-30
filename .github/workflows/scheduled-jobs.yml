@@ -50,6 +50,14 @@ jobs:
   call:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The bearer secrets live in GitHub Environments, not repository secrets:
+    # CRON_SECRET_PRODUCTION in `cron-production`, CRON_SECRET_DEV and
+    # VERCEL_AUTOMATION_BYPASS_SECRET_DEV in `cron-dev`. Only the default
+    # branch may deploy to either, so a workflow on any other pushed branch
+    # cannot read them. Schedules have no inputs and resolve to production,
+    # matching the step below. The names avoid "production"/"preview", which
+    # Vercel's GitHub deployments already use (names are case-insensitive).
+    environment: ${{ inputs.environment == 'dev' && 'cron-dev' || 'cron-production' }}
     steps:
       - name: Resolve job and target
         id: target
@@ -74,7 +82,7 @@ jobs:
 
           case "$environment" in
             production) base=https://auth.northeasternsga.com ;;
-            dev) base=https://auth-dev.northeasternsga.com ;;
+            dev) base=https://dev.auth.northeasternsga.com ;;
             *) echo "::error::Unknown environment: $environment"; exit 1 ;;
           esac
 
@@ -109,7 +117,7 @@ jobs:
             -X POST
             -H "Authorization: Bearer $secret"
           )
-          # auth-dev sits behind Vercel Standard Protection until it is lifted.
+          # dev.auth sits behind Vercel Standard Protection until it is lifted.
           if [ "$ENVIRONMENT" = "dev" ] && [ -n "$BYPASS_DEV" ]; then
             args+=(-H "x-vercel-protection-bypass: $BYPASS_DEV")
           fi

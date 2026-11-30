@@ -46,20 +46,23 @@ export function namespaceFor(env: SgauthEnv): string {
   }
 }
 
+export const TOO_MANY_REQUESTS_BODY = {
+  code: "TOO_MANY_REQUESTS",
+  message: "Too many requests. Try again later.",
+} as const;
+
+export function tooManyRequestsHeaders(retryAfterSeconds: number) {
+  return {
+    "Retry-After": String(retryAfterSeconds),
+    "Cache-Control": "no-store",
+  };
+}
+
 export function tooManyRequests(retryAfterSeconds: number): Response {
-  return Response.json(
-    {
-      code: "TOO_MANY_REQUESTS",
-      message: "Too many requests. Try again later.",
-    },
-    {
-      status: 429,
-      headers: {
-        "Retry-After": String(retryAfterSeconds),
-        "Cache-Control": "no-store",
-      },
-    },
-  );
+  return Response.json(TOO_MANY_REQUESTS_BODY, {
+    status: 429,
+    headers: tooManyRequestsHeaders(retryAfterSeconds),
+  });
 }
 
 function sha256Hex(value: string): string {
@@ -67,7 +70,7 @@ function sha256Hex(value: string): string {
 }
 
 // Raw emails and session tokens never reach the backend. IPs are kept as is,
-// and a user id is a UUID rather than PII.
+// and a user or product id is a UUID rather than PII.
 function identifierFor(by: RuleKey, raw: string): string {
   switch (by) {
     case "email":
@@ -76,21 +79,34 @@ function identifierFor(by: RuleKey, raw: string): string {
       return sha256Hex(raw);
     case "ip":
     case "user":
+    case "product":
       return raw;
   }
 }
 
 const ALERT_INTERVAL_MS = 60_000;
 
+export interface FailOpenEvent {
+  policy: PolicyName;
+  rule: string;
+  reason: "timeout" | "error";
+}
+
 interface RateLimiterOptions {
   backend: RateLimitBackend;
   log: AlertLog;
+  /**
+   * Called right after a fail-open line is written, so at most once per rule
+   * per minute per instance. A throwing callback is swallowed.
+   */
+  onFailOpen?: (event: FailOpenEvent) => void;
   now?: () => number;
 }
 
 export function createRateLimiter({
   backend,
   log,
+  onFailOpen,
   now = Date.now,
 }: RateLimiterOptions) {
   const lastAlert = new Map<string, { at: number; suppressed: number }>();
@@ -120,6 +136,11 @@ export function createRateLimiter({
         ? { suppressed: previous.suppressed }
         : {}),
     });
+    try {
+      onFailOpen?.({ policy, rule: rule.id, reason });
+    } catch {
+      // A signal must never fail a request.
+    }
   }
 
   async function check(

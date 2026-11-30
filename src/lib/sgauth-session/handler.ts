@@ -6,6 +6,8 @@ import {
   SESSION_RESPONSE_HEADERS,
   UNAUTHENTICATED_BODY,
 } from "@/lib/sgauth-session/contract";
+import { canUseProducts } from "@/lib/authz";
+import { countCookie } from "@/lib/security/duplicate-cookie";
 import {
   pickSessionCookies,
   sessionTokenValue,
@@ -29,6 +31,13 @@ export interface SessionEndpointDeps {
   loadSubject(userId: string): Promise<SessionSubject | null>;
   /** Returns the 429 to send, or `null` to carry on. */
   limit(token: string): Promise<Response | null>;
+  log: { warn(msg: string, fields?: Record<string, unknown>): void };
+  /** The leadership Slack-link mandate (#361). */
+  slackMandate: {
+    enabled: boolean;
+    /** Audits a refusal. Best effort: it must not throw. */
+    recordBlock(userId: string): Promise<void>;
+  };
 }
 
 function unauthenticated(): Response {
@@ -50,6 +59,16 @@ export function createSessionEndpoint(deps: SessionEndpointDeps) {
     // Cookie header only: the URL, query string, Authorization header and body
     // are never read.
     const names = await deps.cookieNames();
+    // More than one session cookie means a planted copy beside the victim's:
+    // signed out, before any limit, Better Auth or database call.
+    const copies = countCookie(req.headers.get("cookie"), names[0]);
+    if (copies > 1) {
+      deps.log.warn("Refused duplicate session cookie", {
+        path: new URL(req.url).pathname,
+        copies,
+      });
+      return unauthenticated();
+    }
     const cookie = pickSessionCookies(req.headers.get("cookie"), names);
     if (cookie === null) return unauthenticated();
 
@@ -74,6 +93,22 @@ export function createSessionEndpoint(deps: SessionEndpointDeps) {
     const { session } = result;
     const subject = await deps.loadSubject(session.userId);
     if (!subject || subject.status !== "ACTIVE") return unauthenticated();
+
+    // A refusal looks exactly like signed out, so the SDK sends the browser to
+    // /login, which says why. Admin status grants nothing here.
+    const access = canUseProducts({ ...subject, status: "ACTIVE" }, subject, {
+      slackMandateEnabled: deps.slackMandate.enabled,
+    });
+    if (!access.allowed) {
+      // The audit is best effort: a broken dep must never become a 500, which
+      // the SDK would answer with a stale session.
+      try {
+        await deps.slackMandate.recordBlock(session.userId);
+      } catch {
+        deps.log.warn("slack_mandate_block_unaudited", { surface: "session" });
+      }
+      return unauthenticated();
+    }
 
     const body =
       shape === "full"
@@ -107,10 +142,15 @@ export function buildSessionEndpointDeps({
   auth,
   prisma,
   limiter,
+  log,
+  slackMandate = { enabled: false, recordBlock: async () => undefined },
 }: {
   auth: SessionAuth;
   prisma: PrismaClient;
   limiter: Pick<RateLimiter, "limitRequest">;
+  log: SessionEndpointDeps["log"];
+  /** Leaving it out means the mandate is off. */
+  slackMandate?: SessionEndpointDeps["slackMandate"];
 }): SessionEndpointDeps {
   // The names Better Auth itself reads, so they cannot drift from cookies.ts.
   let cookieNames: Promise<readonly string[]> | undefined;
@@ -135,17 +175,31 @@ export function buildSessionEndpointDeps({
           status: true,
           positions: {
             where: { position: { deletedAt: null } },
-            select: { position: { select: { key: true, name: true } } },
+            select: {
+              position: {
+                select: { key: true, name: true, isLeadership: true },
+              },
+            },
           },
+          slackIdentity: { select: { id: true } },
         },
       });
       if (!user) return null;
-      const { positions, ...rest } = user;
+      const { positions, slackIdentity, ...rest } = user;
       return {
         ...rest,
-        positions: sortPositions(positions.map((row) => row.position)),
+        positions: sortPositions(
+          positions.map(({ position }) => ({
+            key: position.key,
+            name: position.name,
+          })),
+        ),
+        isLeadership: positions.some(({ position }) => position.isLeadership),
+        hasSlackIdentity: slackIdentity !== null,
       };
     },
     limit: (token) => limiter.limitRequest("sessionLookup", token),
+    log,
+    slackMandate,
   };
 }

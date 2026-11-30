@@ -1,6 +1,7 @@
 import "server-only";
 import { Prisma } from "@/generated/prisma/client";
 import { writeAuditEvent } from "@/lib/audit";
+import { cancelOpenEmailChangeRequests } from "@/lib/email-change/cancel";
 import type { RecoveryMode } from "@/lib/break-glass/cli";
 
 // Break-glass Primary Admin recovery (docs/runbooks/break-glass.md). Every
@@ -193,6 +194,13 @@ export function planRecovery(
     warnings.push("there is no current Primary Admin");
   }
   actions.push({ kind: "promote", userId: target.id, email: target.email });
+  // The new authority starts from a fresh sign-in, as at bootstrap.
+  actions.push({
+    kind: "sign_out",
+    userId: target.id,
+    email: target.email,
+    sessions: state.targetSessions,
+  });
   if (primaryAdmin) {
     actions.push({
       kind: "sign_out",
@@ -318,6 +326,7 @@ export async function applyRecovery(
         cancelledTransferId = action.transferId;
         break;
       case "clear_primary_admin":
+        await cancelOpenEmailChangeRequests(tx, action.userId, new Date());
         await tx.user.update({
           where: { id: action.userId },
           data: {
@@ -327,6 +336,7 @@ export async function applyRecovery(
         });
         break;
       case "promote":
+        await cancelOpenEmailChangeRequests(tx, action.userId, new Date());
         await tx.user.update({
           where: { id: action.userId },
           data: { isAdmin: true, isPrimaryAdmin: true },

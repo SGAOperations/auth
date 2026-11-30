@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RULE_KEYS, type RuleKey } from "@/lib/alerts/rules";
 import { formatDuration, formatEt, renderLayout } from "./layout";
 
 // Pure on purpose, like layout.ts: no `server-only`, no env. Each template is a
@@ -19,7 +20,9 @@ const personName = z
   .max(100)
   .regex(/^[^\p{Cc}]+$/u, "must not contain control characters");
 
-const name = personName.optional();
+// An optional greeting name that fails the rule is dropped, not fatal: the
+// stored name is user-supplied, and a bad one must never stop recovery mail.
+const name = personName.optional().catch(undefined);
 
 const url = z.url({ protocol: /^https?$/ });
 
@@ -32,6 +35,16 @@ function greeting(recipient?: string, salutation = "Hi"): string {
 // Primary Admin emails open with "Hello".
 function adminGreeting(): string {
   return greeting(undefined, "Hello");
+}
+
+/**
+ * `j•••@gmail.com`: the first character and the domain, so the old mailbox's
+ * owner can recognise the address without the notice revealing all of it.
+ */
+export function maskEmail(address: string): string {
+  const at = address.lastIndexOf("@");
+  if (at < 1) return "•••";
+  return `${address.slice(0, 1)}•••${address.slice(at)}`;
 }
 
 function defineTemplate<S extends z.ZodType>(template: {
@@ -78,7 +91,91 @@ const SECURITY_EVENTS = {
     body: (when: string) =>
       `This happened at ${when}. If this wasn't you, reset your password right away and contact SGA.`,
   },
+  "mfa-reset": {
+    subject: "Two-factor authentication was reset on your SGA account",
+    heading: "Two-factor authentication was reset",
+    body: (when: string) =>
+      `An SGA admin reset two-factor authentication on your account at ${when}. Set it up again from your account page. If you didn't ask for this, contact SGA right away.`,
+  },
+  "mfa-enabled": {
+    subject: "Two-factor authentication was turned on for your SGA account",
+    heading: "Two-factor authentication was turned on",
+    body: (when: string) =>
+      `Two-factor authentication was turned on for your account at ${when}. If this wasn't you, reset your password immediately and contact SGA Operational Affairs.`,
+  },
+  "mfa-disabled": {
+    subject: "Two-factor authentication was turned off for your SGA account",
+    heading: "Two-factor authentication was turned off",
+    body: (when: string) =>
+      `Two-factor authentication was turned off for your account at ${when}. If this wasn't you, reset your password immediately and contact SGA Operational Affairs.`,
+  },
+  "passkey-added": {
+    subject: "A passkey was added to your SGA account",
+    heading: "A passkey was added",
+    body: (when: string) =>
+      `A passkey was added to your account at ${when}. If this wasn't you, remove it from your account page, reset your password, and contact SGA Operational Affairs.`,
+  },
+  "passkey-removed": {
+    subject: "A passkey was removed from your SGA account",
+    heading: "A passkey was removed",
+    body: (when: string) =>
+      `A passkey was removed from your account at ${when}. If this wasn't you, reset your password immediately and contact SGA Operational Affairs.`,
+  },
 } as const;
+
+export type SecurityNoticeEvent = keyof typeof SECURITY_EVENTS;
+
+const ALERT_HEADLINES: Record<RuleKey, string> = {
+  "login-failed-spike": "SGA Auth: failed sign-in spike",
+  "account-locked-spike": "SGA Auth: account lockout spike",
+  "break-glass": "SGA Auth: break-glass recovery used",
+  "pa-transfer-initiated": "SGA Auth: Primary Admin transfer started",
+  "admin-role-changed": "SGA Auth: admin access changed",
+  "jwks-rotated": "SGA Auth: signing keys rotated",
+  "job-failed": "SGA Auth: scheduled job failed",
+  "upstash-fail-open": "SGA Auth: Upstash fail-open",
+};
+
+function times(count: number): string {
+  return count === 1 ? "1 time" : `${count} times`;
+}
+
+const alertItem = z.object({
+  rule: z.enum(RULE_KEYS),
+  count: z.number().int().min(1),
+  since: z.date().optional(),
+  jobs: z
+    .array(z.string().regex(/^[a-z][a-z0-9-]{0,63}$/))
+    .max(5)
+    .optional(),
+});
+
+type AlertItem = z.infer<typeof alertItem>;
+
+function alertBullet(item: AlertItem): string {
+  const since = item.since ? ` since ${formatEt(item.since)}` : "";
+  const n = item.count;
+  switch (item.rule) {
+    case "login-failed-spike":
+      return `${n} failed sign-ins in the last 15 minutes (alert threshold: 50).`;
+    case "account-locked-spike":
+      return `${n} accounts locked in the last hour (alert threshold: 5).`;
+    case "break-glass":
+      return `Break-glass Primary Admin recovery was used ${times(n)}${since}.`;
+    case "pa-transfer-initiated":
+      return `${n} Primary Admin ${n === 1 ? "transfer" : "transfers"} started${since}.`;
+    case "admin-role-changed":
+      return `Admin access was granted or revoked ${times(n)}${since}. Check the audit log.`;
+    case "jwks-rotated":
+      return `The token signing keys were rotated ${times(n)}${since}.`;
+    case "job-failed": {
+      const jobs = item.jobs?.length ? `: ${item.jobs.join(", ")}` : "";
+      return `${n} scheduled job ${n === 1 ? "run" : "runs"} failed${since}${jobs}.`;
+    }
+    case "upstash-fail-open":
+      return `Upstash was unreachable ${times(n)}${since}, so rate limits or email caps were not enforced.`;
+  }
+}
 
 export const TEMPLATES = {
   "verify-email": defineTemplate({
@@ -144,6 +241,27 @@ export const TEMPLATES = {
     },
   }),
 
+  // A code and no link, so a scanner pre-fetch cannot consume it and the mail
+  // does not read like a phishing lure. The name is left out: the sender looks
+  // the account up only to decide whether to send.
+  "sign-in-code": defineTemplate({
+    schema: z.object({
+      otp: z.string().regex(/^\d{6}$/),
+      expiresMinutes: expiresInMinutes,
+    }),
+    links: [],
+    render: (d) =>
+      compose("Your SGA sign-in code", {
+        preheader: `Your SGA sign-in code is ${d.otp}.`,
+        heading: "Your sign-in code",
+        paragraphs: [
+          `Your SGA sign-in code is ${d.otp}. It expires in ${formatDuration(d.expiresMinutes)}.`,
+          "If you didn't ask for this, you can ignore this email. Nobody can sign in without the code, and your password still works.",
+          "Sent by SGA Auth (auth.northeasternsga.com)",
+        ],
+      }),
+  }),
+
   "account-locked": defineTemplate({
     schema: z.object({ name, lockedUntil: z.date() }),
     links: [],
@@ -176,7 +294,16 @@ export const TEMPLATES = {
   "security-notice": defineTemplate({
     schema: z.object({
       name,
-      event: z.enum(["password-changed", "password-reset", "admin-granted"]),
+      event: z.enum([
+        "password-changed",
+        "password-reset",
+        "admin-granted",
+        "mfa-reset",
+        "mfa-enabled",
+        "mfa-disabled",
+        "passkey-added",
+        "passkey-removed",
+      ]),
       occurredAt: z.date(),
     }),
     links: [],
@@ -188,6 +315,44 @@ export const TEMPLATES = {
         paragraphs: [greeting(d.name), event.body(formatEt(d.occurredAt))],
       });
     },
+  }),
+
+  // Goes to the NEW address and never names the old one.
+  "email-change-verify": defineTemplate({
+    schema: z.object({ name, url, expiresInMinutes }),
+    links: ["url"],
+    render: (d) =>
+      compose("Confirm your new SGAuth email", {
+        preheader:
+          "Confirm this address to finish changing your sign-in email.",
+        heading: "Confirm your new email",
+        paragraphs: [
+          greeting(d.name),
+          `An SGA admin is changing the sign-in email for your SGA account to this address. Confirm it to finish. The link works once and expires in ${formatDuration(d.expiresInMinutes)}.`,
+        ],
+        action: { label: "Confirm email", url: d.url },
+        afterAction: [
+          "If you weren't expecting this, ignore this email. Nothing changes until you confirm.",
+        ],
+      }),
+  }),
+
+  // Goes to the OLD address and carries no link.
+  "email-change-notice": defineTemplate({
+    schema: z.object({ name, newEmail: z.email().max(320) }),
+    links: [],
+    render: (d) =>
+      compose("An SGA admin is changing your account email", {
+        preheader:
+          "Your sign-in email is being changed. Nothing has changed yet.",
+        heading: "Your sign-in email is being changed",
+        paragraphs: [
+          greeting(d.name),
+          `An SGA administrator asked to change the sign-in email for your account to ${maskEmail(d.newEmail)}.`,
+          "Your current address keeps working until the change is confirmed from the new address. After that, this address can no longer be used to sign in.",
+          "If this is unexpected, contact SGA Operations.",
+        ],
+      }),
   }),
 
   "pa-transfer-initiated": defineTemplate({
@@ -329,6 +494,33 @@ export const TEMPLATES = {
         action: { label: "Sign in", url: d.signInUrl },
       }),
   }),
+
+  "security-alert": defineTemplate({
+    schema: z.object({
+      name,
+      checkedAt: z.date(),
+      items: z.array(alertItem).min(1).max(RULE_KEYS.length),
+    }),
+    links: [],
+    render: (d) => {
+      const subject =
+        d.items.length === 1
+          ? ALERT_HEADLINES[d.items[0].rule]
+          : `SGA Auth security alert: ${d.items.length} conditions`;
+      return compose(subject, {
+        preheader: "SGAuth found conditions that need a look.",
+        heading: "Security alert",
+        paragraphs: [
+          greeting(d.name),
+          `The alert check at ${formatEt(d.checkedAt)} found:`,
+          ...d.items.map((item) => `- ${alertBullet(item)}`),
+        ],
+        afterAction: [
+          "Each condition is reported at most once an hour. If any of this is unexpected, check the audit log and Vercel logs, and see the on-call runbook.",
+        ],
+      });
+    },
+  }),
 } as const;
 
 export type TemplateName = keyof typeof TEMPLATES;
@@ -356,12 +548,16 @@ interface AnyTemplate {
 const REGISTRY: Record<TemplateName, AnyTemplate> = TEMPLATES;
 
 export type PreparedEmail =
-  | { ok: true; content: EmailContent; linkUrls: string[] }
+  | {
+      ok: true;
+      content: EmailContent;
+      links: { field: string; url: string }[];
+    }
   | { ok: false; paths: string[] };
 
 /**
  * Validates `data` against the template's schema, renders it, and lists the
- * URLs held in its `links` fields. Failures name issue paths only, never
+ * URLs held in its `links` fields, by field. Failures name issue paths only, never
  * values.
  */
 export function prepareTemplate(
@@ -382,11 +578,11 @@ export function prepareTemplate(
     typeof parsed.data === "object" && parsed.data !== null
       ? { ...parsed.data }
       : {};
-  const linkUrls = entry.links.flatMap((field) => {
+  const links = entry.links.flatMap((field) => {
     const value = fields[field];
-    return typeof value === "string" ? [value] : [];
+    return typeof value === "string" ? [{ field, url: value }] : [];
   });
-  return { ok: true, content, linkUrls };
+  return { ok: true, content, links };
 }
 
 /** `prepareTemplate` for callers that want an exception, such as previews. */
