@@ -63,6 +63,8 @@
     "Bash(node scripts/port-budget.mjs *)",
     "Bash(node --test scripts/*.test.mjs)",
     "Bash(npx --no-install prisma generate)",
-    "Bash(npx --no-install prisma migrate diff *)"
+    "Bash(npx --no-install prisma migrate diff *)",
+    "Bash(npx --no-install shadcn add skeleton empty)",
+    "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)"
   ]
 }

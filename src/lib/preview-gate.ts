@@ -19,6 +19,20 @@ const EXEMPT_PATHS = new Set([
   "/api/sgauth/session/minimal",
   "/api/health",
   "/api/csp-report",
+  // Bearer-protected by CRON_SECRET, which replaces the gate cookie.
+  "/api/jobs/pa-transfer",
+  "/api/jobs/alerts",
+  "/api/jobs/retention",
+  // Bearer-protected by APLIO_DUAL_WRITE_SECRET, called by Aplio's server.
+  "/api/provision/aplio/users",
+  // Bearer-protected by a product API key (#312), called by products' servers.
+  "/api/products/slack/link-tokens",
+  "/api/products/slack/lookup",
+  "/api/products/positions/holders",
+  // Signed by Slack (SLACK_SIGNING_SECRET), called by Slack's servers.
+  "/api/slack/commands/who-is",
+  // Signed by the SGAssist Slack app (#341), called by Slack.
+  "/api/slack/commands/access",
   "/.well-known/jwks.json",
   "/.well-known/openid-configuration",
 ]);

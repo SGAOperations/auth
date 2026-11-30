@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { betterAuth } from "better-auth";
 import { prisma } from "@/lib/prisma";
 import { buildAuthOptions } from "@/lib/auth/options";
+import { testLockout } from "@/test/lockout-options";
 import { createRateLimiter } from "@/lib/rate-limit/limiter";
 import { createMemoryBackend } from "@/lib/rate-limit/memory-backend";
 import {
@@ -27,7 +28,12 @@ const FORBIDDEN_KEY = /password|token|secret|backup|hash|ip|agent/i;
 
 // The real Better Auth options, so the real hooks run (as audit-hooks.db.test.ts).
 const auth = betterAuth(
-  buildAuthOptions({ prisma, baseURL: BASE_URL, secret: SECRET }),
+  buildAuthOptions({
+    prisma,
+    baseURL: BASE_URL,
+    secret: SECRET,
+    lockout: testLockout(),
+  }),
 );
 const endpoint = createSessionEndpoint(
   buildSessionEndpointDeps({
@@ -37,6 +43,7 @@ const endpoint = createSessionEndpoint(
       backend: createMemoryBackend(),
       log: { error: () => undefined },
     }),
+    log: { warn: () => undefined },
   }),
 );
 
@@ -249,9 +256,17 @@ describe("GET /api/sgauth/session against the database", () => {
 
     it("with a tampered cookie value", async () => {
       const { cookie } = await signedInUser();
-      const separator = cookie.indexOf("=");
-      const value = cookie.slice(separator + 1);
-      const tampered = `${cookie.slice(0, separator + 1)}${value[0] === "x" ? "y" : "x"}${value.slice(1)}`;
+      // Sign-in sets more than one cookie; only the session token counts.
+      const tampered = cookie
+        .split("; ")
+        .map((entry) => {
+          if (!entry.startsWith(`${tokenCookieName}=`)) return entry;
+          const middle = Math.floor(entry.length / 2);
+          const swapped = entry[middle] === "x" ? "y" : "x";
+          return `${entry.slice(0, middle)}${swapped}${entry.slice(middle + 1)}`;
+        })
+        .join("; ");
+      expect(tampered).not.toBe(cookie);
       await expectUnauthenticated(await call(tampered));
     });
 
@@ -329,6 +344,98 @@ describe("GET /api/sgauth/session against the database", () => {
       clock.set(new Date(start + 90 * DAY_MS + HOUR_MS));
       await expectUnauthenticated(await call(cookie));
     }, 300_000);
+  });
+
+  describe("with the Slack mandate on", () => {
+    const blocked: string[] = [];
+    const mandateEndpoint = createSessionEndpoint(
+      buildSessionEndpointDeps({
+        auth,
+        prisma,
+        limiter: createRateLimiter({
+          backend: createMemoryBackend(),
+          log: { error: () => undefined },
+        }),
+        log: { warn: () => undefined },
+        slackMandate: {
+          enabled: true,
+          recordBlock: async (userId) => {
+            blocked.push(userId);
+          },
+        },
+      }),
+    );
+
+    async function signedInLeader() {
+      const signedIn = await signedInUser();
+      const position = await createPosition({ isLeadership: true });
+      await prisma.userPosition.create({
+        data: { userId: signedIn.user.id, positionId: position.id },
+      });
+      return signedIn;
+    }
+
+    it("answers a leader without a SlackIdentity 401, then 200 once one is linked", async () => {
+      const { user, cookie } = await signedInLeader();
+
+      await expectUnauthenticated(
+        await mandateEndpoint.full(sessionRequest(cookie)),
+      );
+      await expectUnauthenticated(
+        await mandateEndpoint.minimal(sessionRequest(cookie)),
+      );
+      expect(blocked.filter((id) => id === user.id)).toHaveLength(2);
+
+      await prisma.slackIdentity.create({
+        data: {
+          userId: user.id,
+          slackTeamId: "T0MANDATE",
+          slackUserId: `U${user.id.slice(-10).toUpperCase()}`,
+          linkedVia: "SLACK_OPENID",
+        },
+      });
+
+      const response = await mandateEndpoint.full(sessionRequest(cookie));
+      expect(response.status).toBe(200);
+      const raw: unknown = await response.json();
+      const body = sessionResponseSchema.parse(raw);
+      expect(Object.keys(body.user).sort()).toEqual([
+        "email",
+        "id",
+        "isAdmin",
+        "isPrimaryAdmin",
+        "name",
+        "preferredName",
+      ]);
+      expect(Object.keys(body).sort()).toEqual([
+        "positions",
+        "session",
+        "user",
+      ]);
+      expect(JSON.stringify(raw)).not.toMatch(/slack|leadership/i);
+    });
+
+    it("never blocks a non-leader without a Slack link", async () => {
+      const { user, cookie } = await signedInUser();
+
+      const response = await mandateEndpoint.full(sessionRequest(cookie));
+      expect(response.status).toBe(200);
+      expect(blocked).not.toContain(user.id);
+    });
+
+    it("ignores a leadership position that was deleted", async () => {
+      const { user, cookie } = await signedInUser();
+      const position = await createPosition({
+        isLeadership: true,
+        deletedAt: new Date(),
+      });
+      await prisma.userPosition.create({
+        data: { userId: user.id, positionId: position.id },
+      });
+
+      const response = await mandateEndpoint.full(sessionRequest(cookie));
+      expect(response.status).toBe(200);
+    });
   });
 
   describe("accepts the cookie header only", () => {
