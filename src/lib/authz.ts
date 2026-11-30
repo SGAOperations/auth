@@ -25,6 +25,8 @@ export const USER_ACTIONS = [
   "unlock",
   "resendInvite",
   "initiateTransfer",
+  "block",
+  "liftBlock",
 ] as const;
 
 /** Actions that act on no particular user. */
@@ -32,6 +34,7 @@ export const GLOBAL_ACTIONS = [
   "accessAdmin",
   "managePositions",
   "manageProducts",
+  "manageBlockTypes",
 ] as const;
 
 export type UserAction = (typeof USER_ACTIONS)[number];
@@ -65,6 +68,8 @@ const SELF_PROTECTED: ReadonlySet<UserAction> = new Set([
   "reactivate",
   "delete",
   "initiateTransfer",
+  "block",
+  "liftBlock",
 ]);
 
 /**
@@ -78,6 +83,7 @@ const PA_PROTECTED: ReadonlySet<UserAction> = new Set([
   "deactivate",
   "reactivate",
   "delete",
+  "block",
   "resetMfa",
   "changeEmail",
   "revokeSessions",

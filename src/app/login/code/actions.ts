@@ -4,8 +4,11 @@ import { isAPIError } from "better-auth/api";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
+import type { BlockNotice } from "@/lib/account-blocks/schemas";
 import { auth } from "@/lib/auth/server";
 import {
+  BLOCKED_FALLBACK_NOTICE,
+  blockedNotice,
   emailCodeRequestSchema,
   emailCodeVerifySchema,
   mapEmailCodeError,
@@ -26,6 +29,8 @@ export type EmailCodeFailure = {
   state: EmailCodeErrorState;
   /** Set with `rate-limited`. */
   retryAfterMinutes?: number;
+  /** Set with `blocked`: the admin's text for the block screen. */
+  notice?: BlockNotice;
 };
 
 export type RequestCodeResult = { ok: true } | EmailCodeFailure;
@@ -39,6 +44,13 @@ function failure(error: unknown): EmailCodeFailure {
     status: error.statusCode,
     code: body.success ? body.data.code : undefined,
   });
+  if (state === "blocked") {
+    return {
+      ok: false,
+      state,
+      notice: blockedNotice(error.body) ?? BLOCKED_FALLBACK_NOTICE,
+    };
+  }
   if (state !== "rate-limited") return { ok: false, state };
   const retry = retryAfterBody.safeParse(error.body);
   return {

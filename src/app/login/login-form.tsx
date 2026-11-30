@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
+import { AccountBlocked } from "@/components/auth/account-blocked";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { PasskeySignIn } from "@/components/auth/passkey-sign-in";
 import { PasswordField } from "@/components/auth/password-field";
@@ -20,9 +21,12 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import type { BlockNotice } from "@/lib/account-blocks/schemas";
 import { authClient, postEmailStep } from "@/lib/auth/client";
 import {
   AUTH_COPY,
+  BLOCKED_FALLBACK_NOTICE,
+  blockedNotice,
   emailStepSchema,
   mapSignInError,
   signInMessage,
@@ -51,6 +55,7 @@ export function LoginForm({
   const [emailError, setEmailError] = useState<string | null>(null);
   const [signInState, setSignInState] = useState<SignInState | null>(null);
   const [navigating, setNavigating] = useState(false);
+  const [blocked, setBlocked] = useState<BlockNotice | null>(null);
 
   const emailForm = useForm<EmailStepValues>({
     resolver: zodResolver(emailStepSchema),
@@ -89,20 +94,30 @@ export function LoginForm({
   async function submitPassword(values: SignInValues) {
     setSignInState(null);
     let failure: SignInState | null = null;
+    let notice: BlockNotice | null = null;
     let secondFactor = false;
     try {
       const { data, error } = await authClient.signIn.email({
         email,
         password: values.password,
       });
-      if (error) failure = mapSignInError(error);
-      else
+      if (error) {
+        failure = mapSignInError(error);
+        if (failure === "blocked") {
+          notice = blockedNotice(error) ?? BLOCKED_FALLBACK_NOTICE;
+        }
+      } else
         secondFactor =
           !!data && "twoFactorRedirect" in data && !!data.twoFactorRedirect;
     } catch {
       failure = "unexpected";
     }
 
+    if (notice) {
+      passwordForm.resetField("password");
+      setBlocked(notice);
+      return;
+    }
     if (failure) {
       setSignInState(failure);
       passwordForm.resetField("password");
@@ -122,8 +137,13 @@ export function LoginForm({
   function changeEmail() {
     setSignInState(null);
     setEmailError(null);
+    setBlocked(null);
     emailForm.reset({ email });
     setStep("email");
+  }
+
+  if (blocked) {
+    return <AccountBlocked notice={blocked} back={{ onClick: changeEmail }} />;
   }
 
   const newHere = (
@@ -181,7 +201,7 @@ export function LoginForm({
             </Button>
           </form>
         </Form>
-        <PasskeySignIn onSignedIn={completeSignIn} />
+        <PasskeySignIn onSignedIn={completeSignIn} onBlocked={setBlocked} />
       </AuthShell>
     );
   }

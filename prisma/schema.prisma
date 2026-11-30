@@ -69,6 +69,9 @@ model User {
   primaryAdminTransfersFrom      PrimaryAdminTransfer[] @relation("PrimaryAdminTransferFrom")
   primaryAdminTransfersTo        PrimaryAdminTransfer[] @relation("PrimaryAdminTransferTo")
   primaryAdminTransfersCancelled PrimaryAdminTransfer[] @relation("PrimaryAdminTransferCancelledBy")
+  accountBlocks                  AccountBlock[]         @relation("AccountBlockTarget")
+  accountBlocksCreated           AccountBlock[]         @relation("AccountBlockCreatedBy")
+  accountBlocksLifted            AccountBlock[]         @relation("AccountBlockLiftedBy")
 }
 
 model Session {
@@ -494,6 +497,45 @@ model PrimaryAdminTransfer {
   @@index([fromUserId])
   @@index([toUserId])
   @@index([status, executesAt])
+}
+
+/// A named, reusable starting text for an admin account block. Types are
+/// disabled, never deleted. The account_blocks migration adds CHECKs on the
+/// lengths, which Prisma cannot express; the limits mirror
+/// src/lib/account-blocks/schemas.ts.
+model BlockType {
+  id                String         @id @default(uuid(7))
+  name              String         @unique @db.Citext
+  defaultReason     String
+  defaultNextSteps  String
+  disabledAt        DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  blocks            AccountBlock[]
+}
+
+/// An admin's block on an account. A block is active while `liftedAt` is null;
+/// at most one is active per user, enforced by the partial unique index
+/// `AccountBlock_userId_active_key` in the account_blocks migration, which also
+/// adds the CHECKs and the Primary Admin trigger. `reason` and `nextSteps` are a
+/// snapshot, so editing a block type never changes an existing block. They are
+/// free text shown to the blocked user and are deleted at tombstone.
+model AccountBlock {
+  id          String     @id @default(uuid(7))
+  userId      String
+  user        User       @relation("AccountBlockTarget", fields: [userId], references: [id], onDelete: Cascade)
+  blockTypeId String?
+  blockType   BlockType? @relation(fields: [blockTypeId], references: [id], onDelete: Restrict)
+  reason      String
+  nextSteps   String
+  createdById String
+  createdBy   User       @relation("AccountBlockCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime   @default(now())
+  liftedAt    DateTime?
+  liftedById  String?
+  liftedBy    User?      @relation("AccountBlockLiftedBy", fields: [liftedById], references: [id], onDelete: Restrict)
+
+  @@index([userId])
 }
 
 enum AuditActorType {

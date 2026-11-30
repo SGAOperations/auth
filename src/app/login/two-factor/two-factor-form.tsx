@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useForm, type ControllerRenderProps } from "react-hook-form";
+import { AccountBlocked } from "@/components/auth/account-blocked";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -20,9 +21,11 @@ import {
   normalizeTotpInput,
   verifyCodeSchema,
 } from "@/lib/account/security-ui";
+import type { BlockNotice } from "@/lib/account-blocks/schemas";
 import { postSecondFactor } from "@/lib/auth/client";
 import {
   AUTH_COPY,
+  BLOCKED_FALLBACK_NOTICE,
   backupCodeFormSchema,
   isTerminalSecondFactorState,
   normalizeBackupCodeInput,
@@ -142,6 +145,7 @@ interface CodeStepProps {
   problem: SecondFactorState | null;
   onProblem: (state: SecondFactorState | null) => void;
   onEnded: (state: TerminalState) => void;
+  onBlocked: (notice: BlockNotice) => void;
   onSwitch: () => void;
 }
 
@@ -152,6 +156,7 @@ function CodeStep({
   problem,
   onProblem,
   onEnded,
+  onBlocked,
   onSwitch,
 }: CodeStepProps) {
   const totp = mode === "totp";
@@ -177,6 +182,10 @@ function CodeStep({
       // Redirects; the button stays pending until the browser leaves.
       setSucceeded(true);
       await completeSignIn();
+      return;
+    }
+    if (result.state === "blocked") {
+      onBlocked(result.notice ?? BLOCKED_FALLBACK_NOTICE);
       return;
     }
     if (isTerminalSecondFactorState(result.state)) {
@@ -256,7 +265,12 @@ export function TwoFactorForm() {
   const [mode, setMode] = useState<SecondFactorMode>("totp");
   const [problem, setProblem] = useState<SecondFactorState | null>(null);
   const [ended, setEnded] = useState<TerminalState | null>(null);
+  const [blocked, setBlocked] = useState<BlockNotice | null>(null);
 
+  // The block replaces the terminal states: it is a different reason to stop.
+  if (blocked) {
+    return <AccountBlocked notice={blocked} back={{ href: "/login" }} />;
+  }
   if (ended) return <TwoFactorEnded state={ended} />;
 
   return (
@@ -266,6 +280,7 @@ export function TwoFactorForm() {
       problem={problem}
       onProblem={setProblem}
       onEnded={setEnded}
+      onBlocked={setBlocked}
       onSwitch={() => {
         setProblem(null);
         setMode(mode === "totp" ? "backup" : "totp");

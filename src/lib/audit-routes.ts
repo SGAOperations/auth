@@ -158,6 +158,13 @@ export const APP_ROUTE_AUDIT: Record<string, AuditCoverage> = {
       "src/lib/users/tombstone.ts",
     ],
   },
+  // Admin account blocks (#406). POST writes BLOCK_CREATED and DELETE writes
+  // BLOCK_LIFTED, each in the transaction that changes the block.
+  "src/app/api/sgauth/admin/users/[id]/block/route.ts": {
+    kind: "audited",
+    events: ["BLOCK_CREATED", "BLOCK_LIFTED"],
+    emittedIn: ["src/lib/admin/users/handlers.ts"],
+  },
   "src/app/api/sgauth/admin/users/[id]/[action]/route.ts": {
     kind: "audited",
     events: [
@@ -209,6 +216,13 @@ export const APP_ROUTE_AUDIT: Record<string, AuditCoverage> = {
     kind: "audited",
     events: ["ACCESS_SUBMITTERS_UPDATED"],
     emittedIn: ["src/lib/access-submitters.ts"],
+  },
+  // The block types admin screen (#406). The service writes each row in the
+  // same transaction as the type change; an unchanged update writes none.
+  "src/app/(app)/admin/block-types/actions.ts": {
+    kind: "audited",
+    events: ["BLOCK_TYPE_CREATED", "BLOCK_TYPE_UPDATED"],
+    emittedIn: ["src/lib/account-blocks/block-types.ts"],
   },
   // Slack linking on the account page (#313, #314). The service writes each row
   // in the same transaction as the link or unlink.
@@ -262,6 +276,8 @@ export const APP_ROUTE_AUDIT: Record<string, AuditCoverage> = {
       "POSITION_ASSIGNED",
       "POSITION_UNASSIGNED",
       "SESSION_REVOKED",
+      "BLOCK_CREATED",
+      "BLOCK_LIFTED",
     ],
     emittedIn: [
       "src/lib/admin/users/handlers.ts",

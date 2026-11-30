@@ -13,12 +13,14 @@ import {
   listUserSessions,
 } from "@/lib/admin/user-detail-queries";
 import { getUserDetail } from "@/lib/admin/users/queries";
+import { getActiveBlock, listBlockTypes } from "@/lib/account-blocks/queries";
 import { getSession } from "@/lib/auth/server";
 import { requireAdmin } from "@/lib/auth/guards";
 import { can, type UserAction } from "@/lib/authz";
 import { prisma } from "@/lib/prisma";
 import { displayName } from "@/lib/user-display";
 import { AccountActions } from "./account-actions";
+import { AccountBlock } from "./account-block";
 import { AuditTimeline } from "./audit-timeline";
 import { DeleteUser } from "./delete-user";
 import { EmailChangeForm } from "./email-change-form";
@@ -64,21 +66,31 @@ export default async function UserDetailPage({
   if (!user) notFound();
 
   const deleted = user.status === "DELETED";
-  const [timeline, sessions, options, session, slack, pendingEmail] =
-    await Promise.all([
-      listUserAudit(prisma, id, cursor),
-      deleted ? [] : listUserSessions(prisma, id, now),
-      deleted ? [] : listActivePositions(prisma),
-      getSession(),
-      // Read-only here: only the user links or unlinks their Slack account.
-      deleted
-        ? null
-        : prisma.slackIdentity.findUnique({
-            where: { userId: id },
-            select: { slackUserId: true },
-          }),
-      deleted ? null : getPendingEmailChange(prisma, id, now),
-    ]);
+  const [
+    timeline,
+    sessions,
+    options,
+    session,
+    slack,
+    pendingEmail,
+    activeBlock,
+    blockTypes,
+  ] = await Promise.all([
+    listUserAudit(prisma, id, cursor),
+    deleted ? [] : listUserSessions(prisma, id, now),
+    deleted ? [] : listActivePositions(prisma),
+    getSession(),
+    // Read-only here: only the user links or unlinks their Slack account.
+    deleted
+      ? null
+      : prisma.slackIdentity.findUnique({
+          where: { userId: id },
+          select: { slackUserId: true },
+        }),
+    deleted ? null : getPendingEmailChange(prisma, id, now),
+    deleted ? null : getActiveBlock(prisma, id),
+    deleted ? [] : listBlockTypes(prisma, { includeDisabled: false }),
+  ]);
 
   const positionIds = [
     ...new Set(
@@ -129,6 +141,7 @@ export default async function UserDetailPage({
         {user.status === "DEACTIVATED" ? (
           <Badge variant="secondary">Deactivated</Badge>
         ) : null}
+        {activeBlock ? <Badge variant="destructive">Blocked</Badge> : null}
         {user.lockedUntil ? (
           <Badge variant="destructive">
             Locked until {formatTime(user.lockedUntil)}
@@ -208,6 +221,11 @@ export default async function UserDetailPage({
       {user.status === "DEACTIVATED" ? (
         <Banner>This account is deactivated. They can&apos;t sign in.</Banner>
       ) : null}
+      {activeBlock ? (
+        <Banner>
+          This account is blocked. They can&apos;t sign in or use SGA tools.
+        </Banner>
+      ) : null}
       <ProfileForm
         userId={user.id}
         name={user.name}
@@ -236,6 +254,24 @@ export default async function UserDetailPage({
         isAdmin={user.isAdmin}
         status={user.status === "DEACTIVATED" ? "DEACTIVATED" : "ACTIVE"}
         reasons={reasons}
+      />
+      <AccountBlock
+        userId={user.id}
+        name={shown}
+        block={
+          activeBlock
+            ? {
+                reason: activeBlock.reason,
+                nextSteps: activeBlock.nextSteps,
+                createdAt: activeBlock.createdAt.toISOString(),
+                blockTypeName: activeBlock.blockTypeName,
+                blockedBy: activeBlock.blockedBy,
+              }
+            : null
+        }
+        blockTypes={blockTypes}
+        blockReason={decide("block")}
+        liftReason={decide("liftBlock")}
       />
       <SessionsTable
         userId={user.id}

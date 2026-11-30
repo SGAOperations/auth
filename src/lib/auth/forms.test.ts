@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTH_COPY,
+  blockedNotice,
   emailCodeMessage,
   emailCodeRequestSchema,
   emailCodeVerifySchema,
@@ -399,6 +400,82 @@ describe("mapEmailCodeError", () => {
     expect(emailCodeMessage("unexpected")).toBe(
       "Something went wrong. Try again.",
     );
+  });
+});
+
+describe("account block states", () => {
+  const BLOCKED = { status: 403, code: "ACCOUNT_BLOCKED" } as const;
+
+  it("maps ACCOUNT_BLOCKED in every sign-in mapper", () => {
+    expect(mapSignInError(BLOCKED)).toBe("blocked");
+    expect(mapEmailCodeError(BLOCKED)).toBe("blocked");
+    expect(mapSecondFactorError(BLOCKED)).toBe("blocked");
+  });
+
+  it("checks the code before the status, so a 401 or 429 still reads as blocked", () => {
+    for (const status of [401, 429]) {
+      expect(mapSignInError({ status, code: "ACCOUNT_BLOCKED" })).toBe(
+        "blocked",
+      );
+      expect(mapSecondFactorError({ status, code: "ACCOUNT_BLOCKED" })).toBe(
+        "blocked",
+      );
+      expect(mapEmailCodeError({ status, code: "ACCOUNT_BLOCKED" })).toBe(
+        "blocked",
+      );
+    }
+  });
+
+  it("words the blocked state with the policy message", () => {
+    const message = AUTH_ERROR_CODES.ACCOUNT_BLOCKED.message;
+    expect(signInMessage("blocked")).toBe(message);
+    expect(secondFactorMessage("blocked", "totp")).toBe(message);
+    expect(emailCodeMessage("blocked")).toBe(message);
+  });
+
+  it("does not end the second-factor challenge: the block screen replaces it", () => {
+    expect(isTerminalSecondFactorState("blocked")).toBe(false);
+  });
+});
+
+describe("blockedNotice", () => {
+  const body = {
+    status: 403,
+    code: "ACCOUNT_BLOCKED",
+    message: "This account has been blocked by an SGA admin.",
+    block: {
+      reason: "Policy breach\nSecond line",
+      nextSteps: "Email sga@x.edu",
+    },
+  };
+
+  it("reads the admin's text, keeping its line breaks", () => {
+    expect(blockedNotice(body)).toEqual({
+      reason: "Policy breach\nSecond line",
+      nextSteps: "Email sga@x.edu",
+    });
+  });
+
+  it("drops every other field of the answer", () => {
+    expect(Object.keys(blockedNotice(body) ?? {}).sort()).toEqual([
+      "nextSteps",
+      "reason",
+    ]);
+  });
+
+  it.each([
+    ["another code", { ...body, code: "ACCOUNT_DEACTIVATED" }],
+    ["no block field", { code: "ACCOUNT_BLOCKED" }],
+    ["a block without next steps", { ...body, block: { reason: "r" } }],
+    ["a non-string reason", { ...body, block: { reason: 1, nextSteps: "n" } }],
+    [
+      "a reason over the limit",
+      { ...body, block: { reason: "x".repeat(1001), nextSteps: "n" } },
+    ],
+    ["null", null],
+    ["a string", "ACCOUNT_BLOCKED"],
+  ])("returns null for %s", (_name, input) => {
+    expect(blockedNotice(input)).toBeNull();
   });
 });
 

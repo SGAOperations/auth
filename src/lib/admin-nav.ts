@@ -29,6 +29,11 @@ export const ADMIN_NAV: readonly AdminSection[] = [
     description: "Positions that can request product access from Slack",
   },
   {
+    href: "/admin/block-types",
+    label: "Block types",
+    description: "Reusable block reasons",
+  },
+  {
     href: "/admin/audit",
     label: "Audit log",
     description: "Search and export security events",

@@ -66,6 +66,10 @@ export const AUDIT_EVENT_TYPES = [
   "SLACK_TITLE_SET",
   "SLACK_TITLE_MISMATCH",
   "SLACK_MANDATE_BLOCKED",
+  "BLOCK_CREATED",
+  "BLOCK_LIFTED",
+  "BLOCK_TYPE_CREATED",
+  "BLOCK_TYPE_UPDATED",
   "BULK_IMPORT",
   "JWKS_ROTATED",
   "AUDIT_EXPORTED",
@@ -295,6 +299,7 @@ export const AUDIT_CATALOG = {
         "EMAIL_NOT_VERIFIED",
         "ACCOUNT_DEACTIVATED",
         "ACCOUNT_LOCKED",
+        "ACCOUNT_BLOCKED",
         "INVALID_TWO_FACTOR_CODE",
         ...OTP_LOGIN_FAILED_REASONS,
         "OTHER",
@@ -640,6 +645,43 @@ export const AUDIT_CATALOG = {
   SLACK_MANDATE_BLOCKED: {
     targetType: "USER",
     metadata: z.strictObject({ surface: z.enum(["session", "token"]) }),
+  },
+  // An admin blocked an account (#406). Ids and a count only: the reason and
+  // next-steps text is free text that may hold PII, so it stays on the
+  // AccountBlock row, which the tombstone deletes.
+  BLOCK_CREATED: {
+    targetType: "USER",
+    metadata: z.strictObject({
+      blockId: z.uuid(),
+      blockTypeId: z.uuid().nullable(),
+      revokedSessions: count,
+    }),
+  },
+  BLOCK_LIFTED: {
+    targetType: "USER",
+    metadata: z.strictObject({ blockId: z.uuid() }),
+  },
+  // Block type admin. The names are admin config, not PII; the default text is
+  // not recorded.
+  BLOCK_TYPE_CREATED: {
+    targetType: null,
+    metadata: z.strictObject({
+      blockTypeId: z.uuid(),
+      name: z.string().min(1).max(80),
+    }),
+  },
+  BLOCK_TYPE_UPDATED: {
+    targetType: null,
+    metadata: z.strictObject({
+      blockTypeId: z.uuid(),
+      name: z.string().min(1).max(80),
+      fields: z
+        .array(
+          z.enum(["name", "defaultReason", "defaultNextSteps", "disabled"]),
+        )
+        .min(1),
+      disabled: z.boolean().optional(),
+    }),
   },
   // One per `--apply` of scripts/import-users.ts and scripts/import-aplio-users.ts,
   // and one per admin CSV import.
