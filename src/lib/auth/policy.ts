@@ -18,6 +18,10 @@ export const AUTH_ERROR_CODES = {
     message:
       "This account has been deactivated. Contact SGA if you think this is a mistake.",
   },
+  ACCOUNT_BLOCKED: {
+    code: "ACCOUNT_BLOCKED",
+    message: "This account has been blocked by an SGA admin.",
+  },
   SLACK_LINK_REQUIRED: {
     code: "SLACK_LINK_REQUIRED",
     message: "Link your Slack account in SGAuth to use SGA tools.",

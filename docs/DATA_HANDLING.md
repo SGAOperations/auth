@@ -42,14 +42,16 @@ Every personal field in `prisma/schema.prisma`. "Admins" means SGAuth admins, th
 
 ### Positions, transfers and audit
 
-| Model and field                                          | Purpose                                               | Who can read it                       | Retention                                         |
-| -------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------- | ------------------------------------------------- |
-| `UserPosition`                                           | SGA positions a user holds                            | Admins; products                      | Removed at tombstone                              |
-| `SlackIdentity.slackTeamId`, `slackUserId`               | The Slack account a user linked                       | The user; admins; products with a key | Removed at unlink and at tombstone                |
-| `AuditEvent.type`, `actorUserId`, `targetId`, `metadata` | Audit trail of security-relevant actions              | Admins                                | Kept; the catalog defines what metadata may carry |
-| `AuditEvent.ip`, `userAgent`                             | Context for the audit trail                           | Admins                                | Nulled at 90 days, and at tombstone               |
-| `PrimaryAdminTransfer`                                   | Primary Admin hand-over state                         | Admins                                | Kept                                              |
-| `AccessRequest`                                          | Requests for external product access, made from Slack | The three viewer positions (#344)     | Kept; `requesterId` is cleared at tombstone       |
+| Model and field                                          | Purpose                                                             | Who can read it                                   | Retention                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------- |
+| `UserPosition`                                           | SGA positions a user holds                                          | Admins; products                                  | Removed at tombstone                               |
+| `SlackIdentity.slackTeamId`, `slackUserId`               | The Slack account a user linked                                     | The user; admins; products with a key             | Removed at unlink and at tombstone                 |
+| `AuditEvent.type`, `actorUserId`, `targetId`, `metadata` | Audit trail of security-relevant actions                            | Admins                                            | Kept; the catalog defines what metadata may carry  |
+| `AuditEvent.ip`, `userAgent`                             | Context for the audit trail                                         | Admins                                            | Nulled at 90 days, and at tombstone                |
+| `PrimaryAdminTransfer`                                   | Primary Admin hand-over state                                       | Admins                                            | Kept                                               |
+| `AccessRequest`                                          | Requests for external product access, made from Slack               | The three viewer positions (#344)                 | Kept; `requesterId` is cleared at tombstone        |
+| `AccountBlock`                                           | An admin's block on an account, with the reason and next steps text | Admins; the blocked user sees the text on sign-in | Removed at tombstone; the audit rows hold ids only |
+| `BlockType`                                              | Reusable default text for account blocks (admin config)             | Admins                                            | Kept; disabled, never deleted                      |
 
 ## Not collected
 

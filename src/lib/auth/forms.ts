@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { profileInputSchema } from "@/lib/account/profile";
+import { BLOCK_TEXT_MAX, type BlockNotice } from "@/lib/account-blocks/schemas";
 import {
   AUTH_ERROR_CODES,
   PASSWORD_MAX_LENGTH,
@@ -26,6 +27,13 @@ export const AUTH_COPY = {
   signInUnverified:
     "Verify your email before signing in. Check your inbox for the link we sent when you signed up.",
   signInDeactivated: AUTH_ERROR_CODES.ACCOUNT_DEACTIVATED.message,
+  signInBlocked: AUTH_ERROR_CODES.ACCOUNT_BLOCKED.message,
+  blockedTitle: "Your account is blocked",
+  blockedDescription:
+    "An SGA admin has blocked this account, so you can't sign in or use SGA tools.",
+  blockedReason: "Reason",
+  blockedNextSteps: "What to do next",
+  blockedBack: "Back to sign in",
   signInRateLimited: "Too many sign-in attempts. Wait a minute and try again.",
 
   totpTitle: "Enter your authentication code",
@@ -169,10 +177,40 @@ export function mapEmailStepResponse({
   return { kind: "password", hint: false };
 }
 
+const blockedBody = z.looseObject({
+  code: z.literal(AUTH_ERROR_CODES.ACCOUNT_BLOCKED.code),
+  block: z.looseObject({
+    reason: z.string().max(BLOCK_TEXT_MAX),
+    nextSteps: z.string().max(BLOCK_TEXT_MAX),
+  }),
+});
+
+/**
+ * The admin's text from an ACCOUNT_BLOCKED answer, or null for any other
+ * answer. Better Auth's client spreads the error body into its error object, so
+ * the same parse reads a client error and a raw response body.
+ */
+export function blockedNotice(body: unknown): BlockNotice | null {
+  const parsed = blockedBody.safeParse(body);
+  if (!parsed.success) return null;
+  const { reason, nextSteps } = parsed.data.block;
+  return { reason, nextSteps };
+}
+
+/**
+ * What the block screen shows when the answer was ACCOUNT_BLOCKED but its text
+ * did not arrive, so the person still learns the account is blocked.
+ */
+export const BLOCKED_FALLBACK_NOTICE: BlockNotice = {
+  reason: AUTH_ERROR_CODES.ACCOUNT_BLOCKED.message,
+  nextSteps: "Contact an SGA admin if you think this is a mistake.",
+};
+
 export type SignInState =
   | "invalid"
   | "unverified"
   | "deactivated"
+  | "blocked"
   | "rate-limited"
   | "unexpected";
 
@@ -182,6 +220,7 @@ export function mapSignInError(error: AuthClientError): SignInState {
   if (error.code === AUTH_ERROR_CODES.ACCOUNT_DEACTIVATED.code) {
     return "deactivated";
   }
+  if (error.code === AUTH_ERROR_CODES.ACCOUNT_BLOCKED.code) return "blocked";
   if (error.status === 429) return "rate-limited";
   // Unknown email, wrong password, password-less and locked accounts all come
   // back as the same 401: never tell them apart.
@@ -197,6 +236,8 @@ export function signInMessage(state: SignInState): string {
       return AUTH_COPY.signInUnverified;
     case "deactivated":
       return AUTH_COPY.signInDeactivated;
+    case "blocked":
+      return AUTH_COPY.signInBlocked;
     case "rate-limited":
       return AUTH_COPY.signInRateLimited;
     case "unexpected":
@@ -214,6 +255,7 @@ export type SecondFactorState =
   | "expired"
   | "too-many"
   | "locked"
+  | "blocked"
   | "unexpected";
 
 export type TerminalSecondFactorState = Extract<
@@ -245,6 +287,7 @@ export function mapSecondFactorError(
 ): SecondFactorState {
   if (error.code === "INVALID_TWO_FACTOR_COOKIE") return "expired";
   if (error.code === "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE") return "too-many";
+  if (error.code === AUTH_ERROR_CODES.ACCOUNT_BLOCKED.code) return "blocked";
   // Before the 429 check: the lock answers 429 too.
   if (error.code === "ACCOUNT_TEMPORARILY_LOCKED") return "locked";
   if (error.code === "INVALID_CODE") return "invalid";
@@ -268,6 +311,8 @@ export function secondFactorMessage(
       return AUTH_COPY.secondFactorTooMany;
     case "locked":
       return AUTH_COPY.secondFactorLocked;
+    case "blocked":
+      return AUTH_COPY.signInBlocked;
     case "unexpected":
       return AUTH_COPY.unexpected;
   }
@@ -314,6 +359,7 @@ export type EmailCodeErrorState =
   | "invalid"
   | "rate-limited"
   | "unavailable"
+  | "blocked"
   | "unexpected";
 
 /**
@@ -322,6 +368,7 @@ export type EmailCodeErrorState =
  * existing account from an unknown one.
  */
 export function mapEmailCodeError(error: AuthClientError): EmailCodeErrorState {
+  if (error.code === AUTH_ERROR_CODES.ACCOUNT_BLOCKED.code) return "blocked";
   if (error.status === 429) return "rate-limited";
   if (error.status === 503 || error.code === "EMAIL_OTP_UNAVAILABLE") {
     return "unavailable";
@@ -351,6 +398,8 @@ export function emailCodeMessage(
       return `Too many requests. Try again in ${retryAfterMinutes} ${retryAfterMinutes === 1 ? "minute" : "minutes"}.`;
     case "unavailable":
       return AUTH_COPY.codeUnavailable;
+    case "blocked":
+      return AUTH_COPY.signInBlocked;
     case "unexpected":
       return "Something went wrong. Try again.";
   }
