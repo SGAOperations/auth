@@ -45,7 +45,9 @@
     "scope": true
   },
   "release": {
-    "postPublishHook": null
+    "postPublishHook": null,
+    "versionSource": "package",
+    "versionFiles": ["package.json"]
   },
   "reviewCycleCap": 5,
   "budget": {
