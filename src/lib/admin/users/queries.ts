@@ -24,6 +24,11 @@ export const ADMIN_USER_SELECT = {
     select: { id: true },
     take: 1,
   },
+  accountBlocks: {
+    where: { liftedAt: null },
+    select: { id: true },
+    take: 1,
+  },
   positions: {
     where: { position: { deletedAt: null } },
     select: { position: { select: { key: true, name: true } } },
@@ -43,6 +48,8 @@ export interface AdminUser {
   emailVerified: boolean;
   twoFactorEnabled: boolean;
   hasPassword: boolean;
+  /** An unlifted account block exists. Independent of `status`. */
+  blocked: boolean;
   legacyEmail: boolean;
   lastLoginAt: string | null;
   createdAt: string;
@@ -74,6 +81,7 @@ export function toAdminUser(row: AdminUserRow): AdminUser {
     emailVerified: row.emailVerified,
     twoFactorEnabled: row.twoFactorEnabled,
     hasPassword: row.accounts.length > 0,
+    blocked: row.accountBlocks.length > 0,
     legacyEmail: row.legacyEmail,
     lastLoginAt: iso(row.lastLoginAt),
     createdAt: row.createdAt.toISOString(),

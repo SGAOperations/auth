@@ -23,6 +23,8 @@ export interface TokenClaims {
   /** Inputs to the Slack mandate (#361). Never put into the token. */
   isLeadership: boolean;
   hasSlackIdentity: boolean;
+  /** An admin's account block is active (#406). Never put into the token. */
+  isBlocked: boolean;
 }
 
 export interface SlackMandateGate {
@@ -53,23 +55,31 @@ export async function loadTokenClaims(
         select: { position: { select: { key: true, isLeadership: true } } },
       },
       slackIdentity: { select: { id: true } },
+      accountBlocks: {
+        where: { liftedAt: null },
+        select: { id: true },
+        take: 1,
+      },
     },
   });
   if (!user) return null;
-  const { positions, slackIdentity, ...rest } = user;
+  const { positions, slackIdentity, accountBlocks, ...rest } = user;
   return {
     ...rest,
     positionKeys: positions.map((p) => p.position.key),
     isLeadership: positions.some((p) => p.position.isLeadership),
     hasSlackIdentity: slackIdentity !== null,
+    isBlocked: accountBlocks.length > 0,
   };
 }
 
 /**
  * The token payload. `/token` runs Better Auth's session middleware, which
  * bypasses the `/get-session` hook that rejects a deactivated user, so the
- * status is checked here, and so is the Slack mandate (#361): a leadership
+ * status is checked here, and so are an admin's account block (#406) and the
+ * Slack mandate (#361): a blocked user gets ACCOUNT_BLOCKED and a leadership
  * holder without a linked Slack account gets SLACK_LINK_REQUIRED, never a token.
+ * The block comes first, so a blocked user never writes a mandate audit row.
  */
 export function toTokenPayload(
   claims: TokenClaims | null,
@@ -77,6 +87,9 @@ export function toTokenPayload(
 ) {
   if (!claims || claims.status !== "ACTIVE") {
     throw APIError.from("UNAUTHORIZED", AUTH_ERROR_CODES.ACCOUNT_DEACTIVATED);
+  }
+  if (claims.isBlocked) {
+    throw APIError.from("UNAUTHORIZED", AUTH_ERROR_CODES.ACCOUNT_BLOCKED);
   }
   const access = canUseProducts({ ...claims, status: "ACTIVE" }, claims, {
     slackMandateEnabled: mandate.enabled,

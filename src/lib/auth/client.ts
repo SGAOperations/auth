@@ -1,6 +1,9 @@
 import { passkeyClient } from "@better-auth/passkey/client";
 import { createAuthClient } from "better-auth/react";
+import type { BlockNotice } from "@/lib/account-blocks/schemas";
 import {
+  BLOCKED_FALLBACK_NOTICE,
+  blockedNotice,
   mapEmailStepResponse,
   mapSecondFactorError,
   type EmailStepOutcome,
@@ -21,7 +24,12 @@ const SECOND_FACTOR_PATHS: Record<SecondFactorMode, string> = {
 
 export type SecondFactorResult =
   | { ok: true }
-  | { ok: false; state: SecondFactorState };
+  | {
+      ok: false;
+      state: SecondFactorState;
+      /** Set with `blocked`: the admin's text for the block screen. */
+      notice?: BlockNotice;
+    };
 
 /**
  * The login page's second-factor step. Goes through the HTTP handler, so the
@@ -49,10 +57,18 @@ export async function postSecondFactor(
       typeof body.code === "string"
         ? body.code
         : undefined;
-    return {
-      ok: false,
-      state: mapSecondFactorError({ status: response.status, code: errorCode }),
-    };
+    const state = mapSecondFactorError({
+      status: response.status,
+      code: errorCode,
+    });
+    if (state === "blocked") {
+      return {
+        ok: false,
+        state,
+        notice: blockedNotice(body) ?? BLOCKED_FALLBACK_NOTICE,
+      };
+    }
+    return { ok: false, state };
   } catch {
     return { ok: false, state: "unexpected" };
   }

@@ -13,7 +13,11 @@ const hold = (userId: string, positionId: string, assignedAt?: Date) =>
 describe("loadPositionHolders", () => {
   it("returns an active holder with the session user fields", async () => {
     const k = key("comptroller");
-    const position = await createPosition({ key: k, name: "Comptroller" });
+    const position = await createPosition({
+      key: k,
+      name: "Comptroller",
+      isLeadership: true,
+    });
     const user = await createUser({
       name: "Sam Example",
       preferredName: "Sam",
@@ -27,6 +31,7 @@ describe("loadPositionHolders", () => {
         {
           key: k,
           name: "Comptroller",
+          isLeadership: true,
           holders: [
             {
               id: user.id,
@@ -62,7 +67,9 @@ describe("loadPositionHolders", () => {
 
     const result = await loadPositionHolders(prisma, [k]);
 
-    expect(result.positions).toMatchObject([{ key: k, holders: [] }]);
+    expect(result.positions).toMatchObject([
+      { key: k, isLeadership: false, holders: [] },
+    ]);
     expect(result.unknownKeys).toEqual([]);
   });
 

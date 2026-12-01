@@ -26,6 +26,7 @@ const subject: SessionSubject = {
   positions: [{ key: "a-1", name: "A One" }],
   isLeadership: false,
   hasSlackIdentity: false,
+  isBlocked: false,
 };
 
 const blockedLeader: SessionSubject = { ...subject, isLeadership: true };
@@ -240,6 +241,49 @@ describe("session endpoint", () => {
         }),
       );
       await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+    });
+  });
+
+  describe("account block", () => {
+    const blocked = { ...subject, isBlocked: true };
+
+    it("answers a blocked user with the exact 401, full and minimal", async () => {
+      const endpoint = createSessionEndpoint(
+        makeDeps({ loadSubject: async () => blocked }),
+      );
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+      await expectUnauthenticated(
+        await endpoint.minimal(request(`${TOKEN}=a`)),
+      );
+    });
+
+    it("writes no Slack mandate audit row for a blocked leader", async () => {
+      const deps = makeDeps({
+        mandateEnabled: true,
+        loadSubject: async () => ({ ...blockedLeader, isBlocked: true }),
+      });
+      const endpoint = createSessionEndpoint(deps);
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+      expect(deps.slackMandate.recordBlock).not.toHaveBeenCalled();
+    });
+
+    it("when the get-session hook throws ACCOUNT_BLOCKED", async () => {
+      const endpoint = createSessionEndpoint(
+        makeDeps({
+          getSession: async () => {
+            throw APIError.from("UNAUTHORIZED", {
+              code: "ACCOUNT_BLOCKED",
+              message: "Account blocked",
+            });
+          },
+        }),
+      );
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+    });
+
+    it("answers a lifted block's user normally", async () => {
+      const endpoint = createSessionEndpoint(makeDeps());
+      expect((await endpoint.full(request(`${TOKEN}=a`))).status).toBe(200);
     });
   });
 

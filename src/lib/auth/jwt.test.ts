@@ -14,6 +14,7 @@ const claims = (overrides: Partial<TokenClaims> = {}): TokenClaims => ({
   id: USER_ID,
   isLeadership: false,
   hasSlackIdentity: false,
+  isBlocked: false,
   email: "student.officer@northeastern.edu",
   name: "Student Officer",
   status: "ACTIVE",
@@ -55,6 +56,44 @@ describe("toTokenPayload", () => {
         body: expect.objectContaining({ code: "ACCOUNT_DEACTIVATED" }),
       }),
     );
+  });
+
+  describe("account block", () => {
+    const refused = expect.objectContaining({
+      status: "UNAUTHORIZED",
+      body: expect.objectContaining({ code: "ACCOUNT_BLOCKED" }),
+    });
+
+    it("refuses a blocked user with ACCOUNT_BLOCKED", () => {
+      expect(() => toTokenPayload(claims({ isBlocked: true }))).toThrow(
+        refused,
+      );
+    });
+
+    it("refuses a blocked admin too", () => {
+      expect(() =>
+        toTokenPayload(claims({ isBlocked: true, isAdmin: true })),
+      ).toThrow(refused);
+    });
+
+    it("answers ACCOUNT_BLOCKED, not the Slack mandate, for a blocked leader", () => {
+      expect(() =>
+        toTokenPayload(claims({ isBlocked: true, isLeadership: true }), {
+          enabled: true,
+        }),
+      ).toThrow(refused);
+    });
+
+    it("keeps the block flag out of the payload", () => {
+      expect(Object.keys(toTokenPayload(claims())).sort()).toEqual([
+        "email",
+        "is_admin",
+        "is_primary_admin",
+        "name",
+        "positions",
+        "role",
+      ]);
+    });
   });
 
   it("refuses a missing user", () => {

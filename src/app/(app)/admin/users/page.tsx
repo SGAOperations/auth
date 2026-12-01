@@ -15,6 +15,7 @@ import { listActivePositions } from "@/lib/admin/user-detail-queries";
 import {
   clampPage,
   hasActiveFilters,
+  PAGE_SIZE_OPTIONS,
   parseUsersListParams,
   serializeUsersListParams,
   toListQuery,
@@ -83,11 +84,14 @@ function NameCell({ user }: { user: AdminUser }) {
   );
 }
 
-function StatusCell({ status }: { status: AdminUser["status"] }) {
-  if (status === "DEACTIVATED") {
+function StatusCell({ user }: { user: AdminUser }) {
+  if (user.status === "DEACTIVATED") {
     return <Badge variant="secondary">Deactivated</Badge>;
   }
-  if (status === "DELETED") return <Badge variant="destructive">Deleted</Badge>;
+  if (user.status === "DELETED") {
+    return <Badge variant="destructive">Deleted</Badge>;
+  }
+  if (user.blocked) return <Badge variant="destructive">Blocked</Badge>;
   return <span>Active</span>;
 }
 
@@ -116,6 +120,15 @@ export default async function UsersPage({
   const to = Math.min(page * pageSize, total);
   const pageHref = (target: number) => {
     const query = serializeUsersListParams({ ...params, page: target });
+    return query.size > 0 ? `${PATH}?${query}` : PATH;
+  };
+  // Changing the page size returns to the first page, keeping the filters.
+  const pageSizeHref = (size: number) => {
+    const query = serializeUsersListParams({
+      ...params,
+      pageSize: size,
+      page: 1,
+    });
     return query.size > 0 ? `${PATH}?${query}` : PATH;
   };
   const hasPrevious = page > 1;
@@ -162,7 +175,7 @@ export default async function UsersPage({
                   <PositionBadges positions={user.positions} />
                 </TableCell>
                 <TableCell>
-                  <StatusCell status={user.status} />
+                  <StatusCell user={user} />
                 </TableCell>
                 <TableCell className="whitespace-nowrap">
                   {user.lastLoginAt ? formatDate(user.lastLoginAt) : "Never"}
@@ -178,10 +191,34 @@ export default async function UsersPage({
           aria-label="Pagination"
           className="flex flex-wrap items-center justify-between gap-3 text-sm"
         >
-          <p className="text-muted-foreground">
-            Showing {from.toLocaleString("en-US")}–{to.toLocaleString("en-US")}{" "}
-            of {total.toLocaleString("en-US")}
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-muted-foreground">
+              Showing {from.toLocaleString("en-US")}–
+              {to.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+            </p>
+            <div
+              role="group"
+              aria-label="Users per page"
+              className="flex items-center gap-1"
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => {
+                const current = size === pageSize;
+                return (
+                  <Link
+                    key={size}
+                    href={pageSizeHref(size)}
+                    aria-current={current ? "true" : undefined}
+                    className={buttonVariants({
+                      variant: current ? "secondary" : "outline",
+                      size: "sm",
+                    })}
+                  >
+                    {size}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
           <div className="flex gap-2">
             {hasPrevious ? (
               <Link

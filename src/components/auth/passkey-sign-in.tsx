@@ -3,13 +3,21 @@
 import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { BlockNotice } from "@/lib/account-blocks/schemas";
 import { authClient } from "@/lib/auth/client";
+import {
+  blockedNotice,
+  BLOCKED_FALLBACK_NOTICE,
+  mapSignInError,
+} from "@/lib/auth/forms";
 import { PASSKEY_COPY, passkeySignInMessage } from "@/lib/auth/passkey-ui";
 import { usePasskeySupport } from "@/lib/auth/use-passkey-support";
 
 interface PasskeySignInProps {
   /** Runs once a passkey has signed the person in. Redirects. */
   onSignedIn: () => Promise<void>;
+  /** Runs when an admin's account block refused the sign-in (#406). */
+  onBlocked: (notice: BlockNotice) => void;
 }
 
 /**
@@ -17,7 +25,7 @@ interface PasskeySignInProps {
  * email field (which carries `autoComplete="username webauthn"`). Renders
  * nothing where WebAuthn is missing.
  */
-export function PasskeySignIn({ onSignedIn }: PasskeySignInProps) {
+export function PasskeySignIn({ onSignedIn, onBlocked }: PasskeySignInProps) {
   const supported = usePasskeySupport();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,13 +34,17 @@ export function PasskeySignIn({ onSignedIn }: PasskeySignInProps) {
     async (autoFill: boolean) => {
       const result = await authClient.signIn.passkey({ autoFill });
       if (result.error) {
+        if (mapSignInError(result.error) === "blocked") {
+          onBlocked(blockedNotice(result.error) ?? BLOCKED_FALLBACK_NOTICE);
+          return;
+        }
         const message = passkeySignInMessage(result.error, autoFill);
         if (message) setError(message);
         return;
       }
       await onSignedIn();
     },
-    [onSignedIn],
+    [onSignedIn, onBlocked],
   );
 
   useEffect(() => {
