@@ -16,7 +16,16 @@ describe("parseUsersListParams", () => {
       admin: "any",
       position: undefined,
       page: 1,
+      pageSize: 25,
     });
+  });
+
+  it("accepts only the offered page sizes", () => {
+    expect(parseUsersListParams({ pageSize: "50" }).pageSize).toBe(50);
+    expect(parseUsersListParams({ pageSize: "100" }).pageSize).toBe(100);
+    expect(parseUsersListParams({ pageSize: "101" }).pageSize).toBe(25);
+    expect(parseUsersListParams({ pageSize: "30" }).pageSize).toBe(25);
+    expect(parseUsersListParams({ pageSize: "abc" }).pageSize).toBe(25);
   });
 
   it("falls back on invalid values and never throws", () => {
@@ -50,6 +59,7 @@ describe("parseUsersListParams", () => {
       admin: "yes",
       position: "treasurer",
       page: 4,
+      pageSize: 25,
     });
   });
 
@@ -89,7 +99,9 @@ describe("serializeUsersListParams", () => {
       admin: "no",
       position: "treasurer",
       page: "2",
+      pageSize: "50",
     });
+    expect(params.pageSize).toBe(50);
     const query = serializeUsersListParams(params);
     expect(parseUsersListParams(Object.fromEntries(query))).toEqual(params);
   });
@@ -112,6 +124,9 @@ describe("filters", () => {
       page: 2,
       pageSize: 25,
     });
+    expect(
+      toListQuery(parseUsersListParams({ pageSize: "100" }), 1),
+    ).toMatchObject({ pageSize: 100 });
     expect(toListQuery(parseUsersListParams({}), 1)).toMatchObject({
       status: undefined,
       isAdmin: undefined,
