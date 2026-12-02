@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import { useReauth } from "@/components/reauth-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -19,6 +20,7 @@ const FAILURE_COPY: Record<string, string> = {
   NOT_FOUND: "This product or key no longer exists.",
   RATE_LIMITED: "Too many changes. Try again in a minute.",
   FORBIDDEN: "You don't have permission to do that.",
+  REAUTH_REQUIRED: "Confirm it's you to manage API keys.",
 };
 
 export interface ApiKeyRow {
@@ -41,6 +43,7 @@ export function ApiKeysCard({
   productId: string;
   keys: ApiKeyRow[];
 }) {
+  const reauth = useReauth();
   const [name, setName] = useState("");
   const [created, setCreated] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +55,12 @@ export function ApiKeysCard({
     setError(null);
     setCreated(null);
     try {
-      const result = await createProductApiKey(productId, name);
+      let result = await createProductApiKey(productId, name);
+      // Creating an API key needs a fresh sign-in: prompt once, then retry once.
+      if (!result.ok && result.code === "REAUTH_REQUIRED") {
+        if (!(await reauth.prompt())) return;
+        result = await createProductApiKey(productId, name);
+      }
       if (result.ok) {
         setCreated(result.key ?? null);
         setName("");
@@ -72,7 +80,12 @@ export function ApiKeysCard({
 
   async function revoke(keyId: string) {
     try {
-      const result = await revokeProductApiKey(productId, keyId);
+      let result = await revokeProductApiKey(productId, keyId);
+      // Revoking an API key needs a fresh sign-in: prompt once, then retry once.
+      if (!result.ok && result.code === "REAUTH_REQUIRED") {
+        if (!(await reauth.prompt())) return;
+        result = await revokeProductApiKey(productId, keyId);
+      }
       if (!result.ok) {
         toast.error(FAILURE_COPY[result.code] ?? "Something went wrong.");
       }
