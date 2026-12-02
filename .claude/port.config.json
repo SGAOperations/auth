@@ -7,7 +7,9 @@
     "production": "main"
   },
   "commands": {
-    "bootstrap": ["npm ci"],
+    "bootstrap": [
+      "npm ci"
+    ],
     "checks": [
       {
         "run": "npm run lint",
@@ -51,7 +53,9 @@
   "release": {
     "postPublishHook": null,
     "versionSource": "package",
-    "versionFiles": ["package.json"]
+    "versionFiles": [
+      "package.json"
+    ]
   },
   "reviewCycleCap": 5,
   "budget": {
@@ -61,7 +65,11 @@
     "sharedFiles": [],
     "overlapThreshold": 2
   },
-  "sessionRequiredPaths": ["CLAUDE.md", ".claude/**", "port.config.json"],
+  "sessionRequiredPaths": [
+    "CLAUDE.md",
+    ".claude/**",
+    "port.config.json"
+  ],
   "extraAllow": [
     "Bash(npx tsc *)",
     "Bash(node scripts/port-artifacts.mjs *)",
@@ -71,6 +79,7 @@
     "Bash(npx --no-install prisma generate)",
     "Bash(npx --no-install prisma migrate diff *)",
     "Bash(npx --no-install shadcn add skeleton empty)",
-    "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)"
+    "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)",
+    "Glob"
   ]
 }
