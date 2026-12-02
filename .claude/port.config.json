@@ -25,6 +25,8 @@
     "artifacts": "node scripts/port-artifacts.mjs",
     "worktrees": "node scripts/port-worktrees.mjs",
     "budget": "node scripts/port-budget.mjs",
+    "tracker": null,
+    "screenshots": null,
     "tick": null,
     "forensics": null
   },
