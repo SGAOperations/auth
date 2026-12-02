@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mock the server actions so we can control what they return.
 const mocks = vi.hoisted(() => ({
   createProductApiKey: vi.fn(),
   revokeProductApiKey: vi.fn(),
@@ -13,9 +12,7 @@ vi.mock("./actions", () => ({
 
 import { createProductApiKey, revokeProductApiKey } from "./actions";
 
-// The retry pattern used in ApiKeysCard's create handler
-// (mirrors product-form.tsx:170-173 and delete-product-dialog.tsx:56-58).
-// Returns null when the prompt is cancelled, the final result otherwise.
+// Mirrors the prompt-once/retry-once pattern from ProductForm and DeleteProductDialog; returns null on cancel.
 async function runCreate(
   prompt: () => Promise<boolean>,
   productId: string,
@@ -29,7 +26,6 @@ async function runCreate(
   return result;
 }
 
-// The retry pattern used in ApiKeysCard's revoke handler.
 async function runRevoke(
   prompt: () => Promise<boolean>,
   productId: string,
