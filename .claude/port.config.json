@@ -40,7 +40,9 @@
     "review": "sonnet",
     "revise": "sonnet"
   },
-  "labels": {},
+  "labels": {
+    "marker": "claude"
+  },
   "modules": {
     "approvalGate": false,
     "release": true,
