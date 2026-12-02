@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProductApiKey, revokeProductApiKey } from "./actions";
+import { withReauthRetry } from "./reauth-retry";
 
 const FAILURE_COPY: Record<string, string> = {
   TOO_MANY_KEYS: "Revoke a key first: a product can hold three live keys.",
@@ -55,12 +56,12 @@ export function ApiKeysCard({
     setError(null);
     setCreated(null);
     try {
-      let result = await createProductApiKey(productId, name);
-      // Creating an API key needs a fresh sign-in: prompt once, then retry once.
-      if (!result.ok && result.code === "REAUTH_REQUIRED") {
-        if (!(await reauth.prompt())) return;
-        result = await createProductApiKey(productId, name);
-      }
+      // API key operations require a fresh sign-in.
+      const result = await withReauthRetry(
+        () => createProductApiKey(productId, name),
+        reauth.prompt,
+      );
+      if (result === null) return;
       if (result.ok) {
         setCreated(result.key ?? null);
         setName("");
@@ -80,13 +81,12 @@ export function ApiKeysCard({
 
   async function revoke(keyId: string) {
     try {
-      let result = await revokeProductApiKey(productId, keyId);
-      // Revoking an API key needs a fresh sign-in: prompt once, then retry once.
-      if (!result.ok && result.code === "REAUTH_REQUIRED") {
-        if (!(await reauth.prompt())) return;
-        result = await revokeProductApiKey(productId, keyId);
-      }
-      if (!result.ok) {
+      // API key operations require a fresh sign-in.
+      const result = await withReauthRetry(
+        () => revokeProductApiKey(productId, keyId),
+        reauth.prompt,
+      );
+      if (result !== null && !result.ok) {
         toast.error(FAILURE_COPY[result.code] ?? "Something went wrong.");
       }
     } catch {

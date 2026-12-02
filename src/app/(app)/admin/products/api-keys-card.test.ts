@@ -11,33 +11,8 @@ vi.mock("./actions", () => ({
 }));
 
 import { createProductApiKey, revokeProductApiKey } from "./actions";
-
-// Mirrors the prompt-once/retry-once pattern from ProductForm and DeleteProductDialog; returns null on cancel.
-async function runCreate(
-  prompt: () => Promise<boolean>,
-  productId: string,
-  name: string,
-) {
-  let result = await createProductApiKey(productId, name);
-  if (!result.ok && result.code === "REAUTH_REQUIRED") {
-    if (!(await prompt())) return null;
-    result = await createProductApiKey(productId, name);
-  }
-  return result;
-}
-
-async function runRevoke(
-  prompt: () => Promise<boolean>,
-  productId: string,
-  keyId: string,
-) {
-  let result = await revokeProductApiKey(productId, keyId);
-  if (!result.ok && result.code === "REAUTH_REQUIRED") {
-    if (!(await prompt())) return null;
-    result = await revokeProductApiKey(productId, keyId);
-  }
-  return result;
-}
+// Returns null when the prompt is cancelled, unlike the component which returns undefined.
+import { withReauthRetry } from "./reauth-retry";
 
 const PRODUCT_ID = "0192ab3c-0000-7f60-8a1b-000000000001";
 const KEY_ID = "0192ab3c-0000-7f60-8a1b-000000000002";
@@ -53,7 +28,10 @@ describe("create handler — REAUTH_REQUIRED", () => {
       .mockResolvedValueOnce({ ok: false, code: "REAUTH_REQUIRED" })
       .mockResolvedValueOnce({ ok: true, key: "sgak_abc_xyz" });
 
-    const result = await runCreate(prompt, PRODUCT_ID, "prod");
+    const result = await withReauthRetry(
+      () => createProductApiKey(PRODUCT_ID, "prod"),
+      prompt,
+    );
 
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(createProductApiKey).toHaveBeenCalledTimes(2);
@@ -67,7 +45,10 @@ describe("create handler — REAUTH_REQUIRED", () => {
       code: "REAUTH_REQUIRED",
     });
 
-    const result = await runCreate(prompt, PRODUCT_ID, "prod");
+    const result = await withReauthRetry(
+      () => createProductApiKey(PRODUCT_ID, "prod"),
+      prompt,
+    );
 
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(createProductApiKey).toHaveBeenCalledTimes(1);
@@ -81,7 +62,10 @@ describe("create handler — REAUTH_REQUIRED", () => {
       code: "REAUTH_REQUIRED",
     });
 
-    const result = await runCreate(prompt, PRODUCT_ID, "prod");
+    const result = await withReauthRetry(
+      () => createProductApiKey(PRODUCT_ID, "prod"),
+      prompt,
+    );
 
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(createProductApiKey).toHaveBeenCalledTimes(2);
@@ -96,7 +80,10 @@ describe("revoke handler — REAUTH_REQUIRED", () => {
       .mockResolvedValueOnce({ ok: false, code: "REAUTH_REQUIRED" })
       .mockResolvedValueOnce({ ok: true });
 
-    const result = await runRevoke(prompt, PRODUCT_ID, KEY_ID);
+    const result = await withReauthRetry(
+      () => revokeProductApiKey(PRODUCT_ID, KEY_ID),
+      prompt,
+    );
 
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(revokeProductApiKey).toHaveBeenCalledTimes(2);
@@ -110,7 +97,10 @@ describe("revoke handler — REAUTH_REQUIRED", () => {
       code: "REAUTH_REQUIRED",
     });
 
-    const result = await runRevoke(prompt, PRODUCT_ID, KEY_ID);
+    const result = await withReauthRetry(
+      () => revokeProductApiKey(PRODUCT_ID, KEY_ID),
+      prompt,
+    );
 
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(revokeProductApiKey).toHaveBeenCalledTimes(1);
@@ -124,7 +114,10 @@ describe("revoke handler — REAUTH_REQUIRED", () => {
       code: "REAUTH_REQUIRED",
     });
 
-    const result = await runRevoke(prompt, PRODUCT_ID, KEY_ID);
+    const result = await withReauthRetry(
+      () => revokeProductApiKey(PRODUCT_ID, KEY_ID),
+      prompt,
+    );
 
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(revokeProductApiKey).toHaveBeenCalledTimes(2);
