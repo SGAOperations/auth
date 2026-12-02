@@ -11,10 +11,7 @@ vi.mock("./actions", () => ({
   revokeProductApiKey: mocks.revokeProductApiKey,
 }));
 
-import {
-  createProductApiKey,
-  revokeProductApiKey,
-} from "./actions";
+import { createProductApiKey, revokeProductApiKey } from "./actions";
 
 // The retry pattern used in ApiKeysCard's create handler
 // (mirrors product-form.tsx:170-173 and delete-product-dialog.tsx:56-58).
