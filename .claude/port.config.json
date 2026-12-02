@@ -41,7 +41,7 @@
     "revise": "sonnet"
   },
   "labels": {
-    "marker": "claude"
+    "marker": "port"
   },
   "modules": {
     "approvalGate": false,
