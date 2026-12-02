@@ -40,7 +40,9 @@
     "review": "sonnet",
     "revise": "sonnet"
   },
-  "labels": {},
+  "labels": {
+    "marker": "port"
+  },
   "modules": {
     "approvalGate": false,
     "release": true,
