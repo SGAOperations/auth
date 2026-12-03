@@ -79,7 +79,8 @@
       "Bash(git add *)",
       "Bash(git -C * add *)",
       "Bash(git log *)",
-      "Bash(gh api repos/SGAOperations/auth/contents/*)"
+      "Bash(gh api repos/SGAOperations/auth/contents/*)",
+      "mcp__linear__whoami"
     ],
     "deny": [
       "Bash(git stash)",
