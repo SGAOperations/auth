@@ -258,7 +258,10 @@ export function acceptState(view: AcceptView, now: Date): AcceptState {
             expiresAt: view.acceptanceExpiresAt,
           };
     case "COOLING":
-      if (view.executesAt !== null && now.getTime() >= view.executesAt.getTime()) {
+      if (
+        view.executesAt !== null &&
+        now.getTime() >= view.executesAt.getTime()
+      ) {
         return { kind: "completing" };
       }
       return { kind: "cooling", executesAt: view.executesAt };

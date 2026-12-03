@@ -331,8 +331,8 @@ describe("acceptState", () => {
 
   it("cooling past executesAt reads as completing", () => {
     const executesAt = new Date(NOW.getTime() - HOUR);
-    expect(
-      acceptState(view({ status: "COOLING", executesAt }), NOW),
-    ).toEqual({ kind: "completing" });
+    expect(acceptState(view({ status: "COOLING", executesAt }), NOW)).toEqual({
+      kind: "completing",
+    });
   });
 });

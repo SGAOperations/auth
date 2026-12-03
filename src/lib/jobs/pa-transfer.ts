@@ -347,9 +347,7 @@ export async function runPaTransferJob(
   for (let i = 0; i < MAX_PER_RUN; i += 1) {
     let notice: TransferNotice | null;
     try {
-      notice = await prisma.$transaction((tx) =>
-        processOne(tx, now, hooks),
-      );
+      notice = await prisma.$transaction((tx) => processOne(tx, now, hooks));
     } catch (err) {
       result.errors += 1;
       logger.error("pa_transfer.process_failed", { err });
