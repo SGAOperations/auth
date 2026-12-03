@@ -73,6 +73,14 @@
     "Bash(npx --no-install shadcn add skeleton empty)",
     "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)",
     "Glob",
-    "mcp__linear__get_issue"
+    "mcp__linear__get_issue",
+    "Bash(cd *)",
+    "Bash(gh pr list *)",
+    "Bash(gh pr view *)",
+    "Read(./**)",
+    "Bash(git add *)",
+    "Bash(git -C * add *)",
+    "Bash(git log *)",
+    "Bash(gh api repos/SGAOperations/auth/contents/*)"
   ]
 }
