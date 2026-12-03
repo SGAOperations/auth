@@ -72,7 +72,8 @@
       "Bash(npx --no-install prisma migrate diff *)",
       "Bash(npx --no-install shadcn add skeleton empty)",
       "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)",
-      "Glob"
+      "Glob",
+      "mcp__linear__get_issue"
     ],
     "deny": [
       "Bash(git stash)",
