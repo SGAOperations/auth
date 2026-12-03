@@ -252,6 +252,24 @@ describe("statusCardView", () => {
       "Riley Recipient accepted. Pat Admin can cancel until it takes effect.",
     );
   });
+
+  it("cooling past executesAt shows overdue copy and still allows cancel", () => {
+    const executesAt = new Date(NOW.getTime() - HOUR);
+    const cooling = transfer({ status: "COOLING", executesAt });
+
+    const sender = statusCardView(
+      cooling,
+      viewerOf("pa", { isPrimaryAdmin: true }),
+      NOW,
+    );
+    expect(sender).toMatchObject({
+      title: "Primary Admin transfer accepted",
+      canCancel: true,
+      canAccept: false,
+    });
+    expect(sender.description).toContain("was due");
+    expect(sender.description).toContain("can still cancel");
+  });
 });
 
 describe("completionBannerCopy", () => {
@@ -309,5 +327,12 @@ describe("acceptState", () => {
         NOW,
       ),
     ).toEqual({ kind: "expired" });
+  });
+
+  it("cooling past executesAt reads as completing", () => {
+    const executesAt = new Date(NOW.getTime() - HOUR);
+    expect(
+      acceptState(view({ status: "COOLING", executesAt }), NOW),
+    ).toEqual({ kind: "completing" });
   });
 });
