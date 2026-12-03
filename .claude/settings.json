@@ -73,7 +73,15 @@
       "Bash(npx --no-install shadcn add skeleton empty)",
       "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)",
       "Glob",
-      "mcp__linear__get_issue"
+      "mcp__linear__get_issue",
+      "Bash(cd *)",
+      "Read(./**)",
+      "Bash(node *port-artifacts.mjs *)",
+      "Bash(node *port-artifacts.mjs\" *)",
+      "Bash(git add *)",
+      "Bash(git -C * add *)",
+      "Bash(git log *)",
+      "Bash(gh api repos/SGAOperations/auth/contents/*)"
     ],
     "deny": [
       "Bash(git stash)",
@@ -154,7 +162,13 @@
       "Bash(find -execdir *)",
       "Bash(find -delete*)",
       "Bash(find -ok *)",
-      "Bash(find -okdir *)"
+      "Bash(find -okdir *)",
+      "Read(./.env*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.npmrc)"
     ]
   },
   "enabledPlugins": {
