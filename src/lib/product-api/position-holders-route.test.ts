@@ -52,7 +52,14 @@ describe("positionHoldersRoute", () => {
   it("answers 200 with the holders and no-store", async () => {
     vi.mocked(authenticateProductKey).mockResolvedValue(PRODUCT);
     const result = {
-      positions: [{ key: "comptroller", name: "Comptroller", holders: [] }],
+      positions: [
+        {
+          key: "comptroller",
+          name: "Comptroller",
+          isLeadership: true,
+          holders: [],
+        },
+      ],
       unknownKeys: ["nope"],
     };
     vi.mocked(loadPositionHolders).mockResolvedValue(result);

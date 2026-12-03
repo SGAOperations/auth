@@ -17,6 +17,8 @@ export interface SessionSubject {
   /** Inputs to the Slack mandate (#361). Never mapped into a response body. */
   isLeadership: boolean;
   hasSlackIdentity: boolean;
+  /** An admin's account block is active (#406). Never mapped into a response body. */
+  isBlocked: boolean;
 }
 
 export interface SessionRow {

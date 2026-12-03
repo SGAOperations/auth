@@ -22,6 +22,7 @@ One to 20 position keys. A key is lower-case letters, digits and single hyphens,
     {
       "key": "comptroller",
       "name": "Comptroller",
+      "isLeadership": true,
       "holders": [
         {
           "id": "<sgauth user id>",
@@ -36,7 +37,7 @@ One to 20 position keys. A key is lower-case letters, digits and single hyphens,
 }
 ```
 
-- `positions` follows the order of the request. A vacant position is present with `"holders": []`.
+- `positions` follows the order of the request. `isLeadership` is the position's leadership flag. A vacant position is present with `"holders": []`.
 - Holders are sorted by when they were assigned, then by id.
 - A key with no active position (never used, or deleted) is in `unknownKeys`, not an error, so one stale key does not fail the batch.
 - The holder fields match the `user` object of `/api/sgauth/session`, without the admin flags.

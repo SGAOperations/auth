@@ -12,6 +12,7 @@ import {
   requireAdmin,
   type AdminActor,
 } from "@/lib/admin-api";
+import { blockBody } from "@/lib/account-blocks/schemas";
 import { ACTION_SPECS } from "@/lib/admin/users/actions";
 import {
   denied,
@@ -486,7 +487,107 @@ export function createAdminUserHandlers(deps: AdminUserDeps) {
     );
   });
 
-  return { list, create, get, update, remove, action };
+  // An account block (#406). Blocks the user out of every sign-in surface; the
+  // status is untouched, so a block is separate from deactivation. Sessions go
+  // in the same transaction, as deactivation does. A re-auth is required because
+  // the block text is shown to the user.
+  const block = guarded("block", async (request, ctx) => {
+    const auth = await authorize(request, ctx, () => ({
+      authz: "block",
+      freshAuth: true,
+      body: blockBody,
+    }));
+    if ("response" in auth) return auth.response;
+    const { actor, target, body } = auth;
+
+    return commitOnTarget(request, actor, "block", target.id, async (tx) => {
+      if (body.blockTypeId !== null) {
+        const type = await tx.blockType.findUnique({
+          where: { id: body.blockTypeId },
+          select: { disabledAt: true },
+        });
+        if (!type || type.disabledAt !== null) {
+          return { fail: "BLOCK_TYPE_UNAVAILABLE" };
+        }
+      }
+      const existing = await tx.accountBlock.findFirst({
+        where: { userId: target.id, liftedAt: null },
+        select: { id: true },
+      });
+      if (existing) return { fail: "ALREADY_BLOCKED" };
+      let blockId: string;
+      try {
+        const created = await tx.accountBlock.create({
+          data: {
+            userId: target.id,
+            blockTypeId: body.blockTypeId,
+            reason: body.reason,
+            nextSteps: body.nextSteps,
+            createdById: actor.id,
+          },
+          select: { id: true },
+        });
+        blockId = created.id;
+      } catch (err) {
+        // The partial unique index: another block landed first.
+        if (isUniqueViolation(err)) return { fail: "ALREADY_BLOCKED" };
+        throw err;
+      }
+      // Prisma, not Better Auth, so its session hooks add no second audit row.
+      const { count: revokedSessions } = await tx.session.deleteMany({
+        where: { userId: target.id },
+      });
+      await audit({
+        type: "BLOCK_CREATED",
+        targetType: "USER",
+        targetId: target.id,
+        metadata: {
+          blockId,
+          blockTypeId: body.blockTypeId,
+          revokedSessions,
+        },
+      });
+      return { userId: target.id, extra: { revokedSessions } };
+    });
+  });
+
+  // Only a lift ends a block: a deactivation or reactivation never does.
+  const liftBlock = guarded("liftBlock", async (request, ctx) => {
+    const auth = await authorize(request, ctx, () => ({
+      authz: "liftBlock",
+      freshAuth: false,
+    }));
+    if ("response" in auth) return auth.response;
+    const { actor, target } = auth;
+
+    return commitOnTarget(
+      request,
+      actor,
+      "liftBlock",
+      target.id,
+      async (tx, now) => {
+        const active = await tx.accountBlock.findFirst({
+          where: { userId: target.id, liftedAt: null },
+          select: { id: true },
+        });
+        if (!active) return { fail: "NOT_BLOCKED" };
+        const lifted = await tx.accountBlock.updateMany({
+          where: { id: active.id, liftedAt: null },
+          data: { liftedAt: now, liftedById: actor.id },
+        });
+        if (lifted.count === 0) return { fail: "NOT_BLOCKED" };
+        await audit({
+          type: "BLOCK_LIFTED",
+          targetType: "USER",
+          targetId: target.id,
+          metadata: { blockId: active.id },
+        });
+        return { userId: target.id };
+      },
+    );
+  });
+
+  return { list, create, get, update, remove, action, block, liftBlock };
 }
 
 export type AdminUserHandlers = ReturnType<typeof createAdminUserHandlers>;

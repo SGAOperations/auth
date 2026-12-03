@@ -22,6 +22,10 @@ export const ADMIN_USER_ERROR_MESSAGES = {
   PASSWORD_ALREADY_SET: "This user has already set a password.",
   USER_DEACTIVATED: "Reactivate this account before sending an invite.",
   INVITE_LIMIT: "This user has had 3 invites today. Try again tomorrow.",
+  ALREADY_BLOCKED: "This account is already blocked.",
+  NOT_BLOCKED: "This account isn't blocked.",
+  BLOCK_TYPE_UNAVAILABLE:
+    "That block type was disabled. Choose another, or write your own.",
   INTERNAL_ERROR: "Something went wrong. Try again.",
 } as const;
 
@@ -45,6 +49,9 @@ export const ADMIN_USER_ERROR_STATUS: Record<AdminUserErrorCode, number> = {
   PASSWORD_ALREADY_SET: 409,
   USER_DEACTIVATED: 409,
   INVITE_LIMIT: 429,
+  ALREADY_BLOCKED: 409,
+  NOT_BLOCKED: 409,
+  BLOCK_TYPE_UNAVAILABLE: 409,
   INTERNAL_ERROR: 500,
 };
 

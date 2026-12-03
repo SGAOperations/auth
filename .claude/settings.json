@@ -4,6 +4,8 @@
   },
   "permissions": {
     "allow": [
+      "Bash(gh *)",
+      "Bash(npm *)",
       "Bash(gh issue view *)",
       "Bash(gh issue list *)",
       "Bash(gh issue edit *)",
@@ -69,9 +71,14 @@
       "Bash(npx --no-install prisma generate)",
       "Bash(npx --no-install prisma migrate diff *)",
       "Bash(npx --no-install shadcn add skeleton empty)",
-      "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)"
+      "Bash(npx --no-install shadcn add table textarea switch checkbox alert-dialog)",
+      "Glob"
     ],
     "deny": [
+      "Bash(git stash)",
+      "Bash(git stash *)",
+      "Bash(git -C * stash)",
+      "Bash(git -C * stash *)",
       "Bash(gh pr merge *)",
       "Bash(gh issue delete *)",
       "Bash(gh repo delete *)",
@@ -164,7 +171,7 @@
       "source": {
         "source": "github",
         "repo": "b-at-neu/port",
-        "ref": "v0.4.0"
+        "ref": "v1.6.3"
       },
       "autoUpdate": true
     },

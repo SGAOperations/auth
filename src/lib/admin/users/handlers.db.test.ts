@@ -137,6 +137,10 @@ const remove = (id: string) =>
   handlers.remove(request("DELETE", `/${id}`), ctx({ id }));
 const act = (id: string, action: string) =>
   handlers.action(request("POST", `/${id}/${action}`), ctx({ id, action }));
+const block = (id: string, body: unknown) =>
+  handlers.block(request("POST", `/${id}/block`, body), ctx({ id }));
+const liftBlock = (id: string) =>
+  handlers.liftBlock(request("DELETE", `/${id}/block`), ctx({ id }));
 
 type Actor = { id: string };
 
@@ -1105,6 +1109,259 @@ describe("DELETE /:id (the tombstone)", () => {
     });
     expect(await prisma.session.count({ where: { userId: user.id } })).toBe(0);
     expect(await prisma.account.count({ where: { userId: user.id } })).toBe(0);
+  });
+});
+
+describe("account blocks (#406)", () => {
+  const TEXT = {
+    reason: "Policy breach\nSecond line",
+    nextSteps: "Email sga@northeastern.edu",
+  };
+
+  const activeBlocks = (userId: string) =>
+    prisma.accountBlock.findMany({ where: { userId, liftedAt: null } });
+
+  it("block: writes the row, ends every session, writes one audit row with ids only", async () => {
+    const user = await createUser();
+    await Promise.all([createSession(user), createSession(user)]);
+    const { response, rows } = await withAudit(user.id, () =>
+      block(user.id, TEXT),
+    );
+    expect(response.status).toBe(200);
+    expect(await json(response)).toMatchObject({
+      revokedSessions: 2,
+      // A block is separate from deactivation.
+      user: { status: "ACTIVE" },
+    });
+    expect(await prisma.session.count({ where: { userId: user.id } })).toBe(0);
+
+    const [row] = await activeBlocks(user.id);
+    expect(row).toMatchObject({
+      ...TEXT,
+      createdById: admin.id,
+      blockTypeId: null,
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      type: "BLOCK_CREATED",
+      actorUserId: admin.id,
+      targetType: "USER",
+      metadata: { blockId: row.id, blockTypeId: null, revokedSessions: 2 },
+      ip: IP,
+    });
+    // No free text ever reaches the audit table.
+    expect(JSON.stringify(rows[0].metadata)).not.toContain("Policy");
+  });
+
+  it("block: starts from an enabled block type and keeps its own text afterwards", async () => {
+    const user = await createUser();
+    const type = await prisma.blockType.create({
+      data: {
+        name: `Policy ${crypto.randomUUID()}`,
+        defaultReason: "Default reason",
+        defaultNextSteps: "Default steps",
+      },
+    });
+    const { response, rows } = await withAudit(user.id, () =>
+      block(user.id, { ...TEXT, blockTypeId: type.id }),
+    );
+    expect(response.status).toBe(200);
+    expect(rows[0].metadata).toMatchObject({ blockTypeId: type.id });
+
+    await prisma.blockType.update({
+      where: { id: type.id },
+      data: { defaultReason: "Edited later" },
+    });
+    expect((await activeBlocks(user.id))[0]).toMatchObject(TEXT);
+  });
+
+  it("block: refuses a disabled or unknown block type with BLOCK_TYPE_UNAVAILABLE", async () => {
+    const user = await createUser();
+    const disabled = await prisma.blockType.create({
+      data: {
+        name: `Old ${crypto.randomUUID()}`,
+        defaultReason: "r",
+        defaultNextSteps: "n",
+        disabledAt: new Date(),
+      },
+    });
+    for (const blockTypeId of [disabled.id, crypto.randomUUID()]) {
+      const { response, rows } = await withAudit(user.id, () =>
+        block(user.id, { ...TEXT, blockTypeId }),
+      );
+      expect(response.status).toBe(409);
+      expect(await json(response)).toMatchObject({
+        code: "BLOCK_TYPE_UNAVAILABLE",
+      });
+      expect(rows).toHaveLength(0);
+    }
+    expect(await activeBlocks(user.id)).toHaveLength(0);
+  });
+
+  it("block: answers ALREADY_BLOCKED to a repeat and to a race, with one active block", async () => {
+    const user = await createUser();
+    expect((await block(user.id, TEXT)).status).toBe(200);
+    const again = await block(user.id, TEXT);
+    expect(again.status).toBe(409);
+    expect(await json(again)).toMatchObject({ code: "ALREADY_BLOCKED" });
+
+    const other = await createUser();
+    const results = await Promise.all([
+      block(other.id, TEXT),
+      block(other.id, TEXT),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await activeBlocks(other.id)).toHaveLength(1);
+  });
+
+  it("block: rejects bad input with INVALID_INPUT and writes nothing", async () => {
+    const user = await createUser();
+    for (const body of [
+      {},
+      { reason: "  ", nextSteps: "n" },
+      { reason: "r", nextSteps: "x".repeat(1001) },
+      { ...TEXT, userId: user.id },
+    ]) {
+      const { response, rows } = await withAudit(user.id, () =>
+        block(user.id, body),
+      );
+      expect(response.status).toBe(400);
+      expect(await json(response)).toMatchObject({ code: "INVALID_INPUT" });
+      expect(rows).toHaveLength(0);
+    }
+    expect(await activeBlocks(user.id)).toHaveLength(0);
+  });
+
+  it("block: asks for re-authentication on a stale session and blocks nobody", async () => {
+    await signInAs(admin, { fresh: false });
+    const user = await createUser();
+    const { response, rows } = await withAudit(user.id, () =>
+      block(user.id, TEXT),
+    );
+    expect(response.status).toBe(403);
+    expect(await json(response)).toMatchObject({ code: "REAUTH_REQUIRED" });
+    expect(rows).toHaveLength(0);
+    expect(await activeBlocks(user.id)).toHaveLength(0);
+  });
+
+  it("refuses a non-admin on both routes and changes nothing", async () => {
+    const outsider = await createUser();
+    const target = await createUser();
+    await signInAs(outsider);
+    for (const call of [
+      () => block(target.id, TEXT),
+      () => liftBlock(target.id),
+    ]) {
+      const { response, rows } = await withAudit(target.id, call);
+      expect(response.status).toBe(403);
+      expect(await json(response)).toMatchObject({ code: "NOT_ADMIN" });
+      expect(rows).toHaveLength(0);
+    }
+    expect(await activeBlocks(target.id)).toHaveLength(0);
+  });
+
+  it("refuses a block on yourself with SELF_MODIFICATION, and a lift too", async () => {
+    for (const call of [
+      () => block(admin.id, TEXT),
+      () => liftBlock(admin.id),
+    ]) {
+      const response = await call();
+      expect(response.status).toBe(403);
+      expect(await json(response)).toMatchObject({ code: "SELF_MODIFICATION" });
+    }
+    expect(await activeBlocks(admin.id)).toHaveLength(0);
+  });
+
+  it("refuses a block on the Primary Admin with PRIMARY_ADMIN_PROTECTED", async () => {
+    await withPrimaryAdmin(async (primary) => {
+      const { response, rows } = await withAudit(primary.id, () =>
+        block(primary.id, TEXT),
+      );
+      expect(response.status).toBe(403);
+      expect(await json(response)).toMatchObject({
+        code: "PRIMARY_ADMIN_PROTECTED",
+      });
+      expect(rows).toHaveLength(0);
+    });
+  });
+
+  it("lets an admin who is not the Primary Admin block another admin", async () => {
+    const other = await createAdmin({ twoFactorEnabled: true });
+    const response = await block(other.id, TEXT);
+    expect(response.status).toBe(200);
+    expect(await activeBlocks(other.id)).toHaveLength(1);
+  });
+
+  it("refuses a tombstone with USER_DELETED", async () => {
+    const user = await createUser();
+    expect((await remove(user.id)).status).toBe(200);
+    const response = await block(user.id, TEXT);
+    expect(response.status).toBe(409);
+    expect(await json(response)).toMatchObject({ code: "USER_DELETED" });
+  });
+
+  it("liftBlock: records who lifted it, writes one audit row and leaves old sessions ended", async () => {
+    const user = await createUser();
+    await createSession(user);
+    await block(user.id, TEXT);
+    const [row] = await activeBlocks(user.id);
+
+    const { response, rows } = await withAudit(user.id, () =>
+      liftBlock(user.id),
+    );
+    expect(response.status).toBe(200);
+    expect(await activeBlocks(user.id)).toHaveLength(0);
+    expect(
+      await prisma.accountBlock.findUniqueOrThrow({ where: { id: row.id } }),
+    ).toMatchObject({ liftedById: admin.id, liftedAt: expect.any(Date) });
+    expect(await prisma.session.count({ where: { userId: user.id } })).toBe(0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      type: "BLOCK_LIFTED",
+      actorUserId: admin.id,
+      metadata: { blockId: row.id },
+    });
+  });
+
+  it("liftBlock: works on a stale session and answers NOT_BLOCKED when nothing is blocked", async () => {
+    const user = await createUser();
+    const none = await liftBlock(user.id);
+    expect(none.status).toBe(409);
+    expect(await json(none)).toMatchObject({ code: "NOT_BLOCKED" });
+
+    await block(user.id, TEXT);
+    await signInAs(admin, { fresh: false });
+    expect((await liftBlock(user.id)).status).toBe(200);
+    expect((await liftBlock(user.id)).status).toBe(409);
+  });
+
+  it("a lifted block lets the user be blocked again", async () => {
+    const user = await createUser();
+    await block(user.id, TEXT);
+    await liftBlock(user.id);
+    expect((await block(user.id, TEXT)).status).toBe(200);
+    expect(
+      await prisma.accountBlock.count({ where: { userId: user.id } }),
+    ).toBe(2);
+  });
+
+  it("deactivation and reactivation neither create nor lift a block", async () => {
+    const user = await createUser();
+    await block(user.id, TEXT);
+    expect((await act(user.id, "deactivate")).status).toBe(200);
+    expect((await act(user.id, "reactivate")).status).toBe(200);
+    expect(await activeBlocks(user.id)).toHaveLength(1);
+  });
+
+  it("the tombstone deletes the user's blocks", async () => {
+    const user = await createUser();
+    await block(user.id, TEXT);
+    await liftBlock(user.id);
+    await block(user.id, TEXT);
+    expect((await remove(user.id)).status).toBe(200);
+    expect(
+      await prisma.accountBlock.count({ where: { userId: user.id } }),
+    ).toBe(0);
   });
 });
 

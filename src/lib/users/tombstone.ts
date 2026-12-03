@@ -97,6 +97,9 @@ export async function tombstoneUser(
     await tx.userPosition.deleteMany({ where: { userId } });
     // The Slack account the user linked (#313) identifies them.
     await tx.slackIdentity.deleteMany({ where: { userId } });
+    // The block's reason and next steps are free text an admin wrote about the
+    // person (#406). The audit rows hold ids only, so nothing else needs a scrub.
+    await tx.accountBlock.deleteMany({ where: { userId } });
 
     // The request stays for the audit trail; only the link to the person goes.
     await tx.accessRequest.updateMany({

@@ -62,6 +62,10 @@ export const AUDIT_LABELS: Record<AuditEventType, string> = {
   SLACK_TITLE_SET: "Slack title updated",
   SLACK_TITLE_MISMATCH: "Slack title write not applied",
   SLACK_MANDATE_BLOCKED: "Blocked until Slack is linked",
+  BLOCK_CREATED: "Account blocked",
+  BLOCK_LIFTED: "Block lifted",
+  BLOCK_TYPE_CREATED: "Block type created",
+  BLOCK_TYPE_UPDATED: "Block type updated",
   BULK_IMPORT: "Bulk import",
   JWKS_ROTATED: "Signing keys rotated",
   AUDIT_EXPORTED: "Audit log exported",
@@ -103,7 +107,7 @@ export function auditDetail(
     return fields.length > 0 ? `Changed ${fields.join(" and ")}` : null;
   }
   if (
-    type === "USER_DEACTIVATED" &&
+    (type === "USER_DEACTIVATED" || type === "BLOCK_CREATED") &&
     typeof metadata.revokedSessions === "number"
   ) {
     const count = metadata.revokedSessions;

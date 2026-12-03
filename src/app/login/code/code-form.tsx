@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useForm, type ControllerRenderProps } from "react-hook-form";
+import { AccountBlocked } from "@/components/auth/account-blocked";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,7 +17,9 @@ import {
   useFormField,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import type { BlockNotice } from "@/lib/account-blocks/schemas";
 import {
+  BLOCKED_FALLBACK_NOTICE,
   EMAIL_CODE_LENGTH,
   emailCodeMessage,
   emailCodeRequestSchema,
@@ -103,6 +106,7 @@ export function CodeForm() {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [cooldown, setCooldown] = useState(0);
   const [resending, setResending] = useState(false);
+  const [blocked, setBlocked] = useState<BlockNotice | null>(null);
 
   const emailForm = useForm<EmailCodeRequestValues>({
     resolver: zodResolver(emailCodeRequestSchema),
@@ -171,6 +175,11 @@ export function CodeForm() {
       setProblem({ state: "unexpected" });
       return;
     }
+    if (result.state === "blocked") {
+      codeForm.reset();
+      setBlocked(result.notice ?? BLOCKED_FALLBACK_NOTICE);
+      return;
+    }
     setProblem(toProblem(result));
     codeForm.reset();
     focusCode("otp");
@@ -179,8 +188,13 @@ export function CodeForm() {
   function changeEmail() {
     setProblem(null);
     setCooldown(0);
+    setBlocked(null);
     emailForm.reset({ email });
     setStep("email");
+  }
+
+  if (blocked) {
+    return <AccountBlocked notice={blocked} back={{ onClick: changeEmail }} />;
   }
 
   if (step === "email") {

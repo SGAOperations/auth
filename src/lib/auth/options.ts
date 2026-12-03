@@ -10,6 +10,7 @@ import {
 import { deleteSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import type { PrismaClient } from "@/generated/prisma/client";
+import { findActiveBlockNotice } from "@/lib/account-blocks/queries";
 import {
   AUTH_ERROR_CODES,
   PASSWORD_MAX_LENGTH,
@@ -407,7 +408,20 @@ export function buildAuthOptions({
         }
         if (ctx.path !== "/get-session") return;
         const parsed = sessionResult.safeParse(ctx.context.returned);
-        if (!parsed.success || parsed.data.user.status === "ACTIVE") return;
+        if (!parsed.success) return;
+        if (parsed.data.user.status === "ACTIVE") {
+          // A second line behind the session-create refusal: it closes the
+          // race where a session is created while a block commits (#406).
+          const block = await findActiveBlockNotice(
+            prisma,
+            parsed.data.user.id,
+          );
+          if (!block) return;
+          await prisma.session.deleteMany({
+            where: { userId: parsed.data.user.id },
+          });
+          throw APIError.from("UNAUTHORIZED", AUTH_ERROR_CODES.ACCOUNT_BLOCKED);
+        }
         await prisma.session.deleteMany({
           where: { userId: parsed.data.user.id },
         });
@@ -457,6 +471,17 @@ export function buildAuthOptions({
                 "FORBIDDEN",
                 AUTH_ERROR_CODES.ACCOUNT_DEACTIVATED,
               );
+            }
+            // Every sign-in method ends here, so this one check covers the
+            // password, passkey, email code, second factor and the auto
+            // sign-in after verification. The error body carries the text the
+            // block screen shows.
+            const block = await findActiveBlockNotice(prisma, session.userId);
+            if (block) {
+              throw new APIError("FORBIDDEN", {
+                ...AUTH_ERROR_CODES.ACCOUNT_BLOCKED,
+                block,
+              });
             }
             return {
               data: {

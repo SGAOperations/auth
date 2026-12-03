@@ -118,6 +118,10 @@ const MATRIX: Record<ActorName, Partial<Record<UserAction, Row>>> = {
       "PRIMARY_ADMIN_REQUIRED",
       "PRIMARY_ADMIN_REQUIRED",
     ],
+    // A non-PA admin may block another admin, as with deactivate. Lifting a
+    // block stays open on the Primary Admin, so a blocked PA can be freed.
+    block: adminSelfProtected,
+    liftBlock: ["SELF_MODIFICATION", "allow", "allow", "allow"],
   },
   pa: {
     grantAdmin: paSelfProtected,
@@ -144,6 +148,8 @@ const MATRIX: Record<ActorName, Partial<Record<UserAction, Row>>> = {
       "allow",
       "SELF_MODIFICATION",
     ],
+    block: paSelfProtected,
+    liftBlock: ["SELF_MODIFICATION", "allow", "allow", "SELF_MODIFICATION"],
   },
 };
 

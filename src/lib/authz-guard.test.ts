@@ -85,6 +85,7 @@ const BINDER_GROUPS: BinderGroup[] = [
       "src/app/api/sgauth/admin/users/route.ts",
       "src/app/api/sgauth/admin/users/[id]/route.ts",
       "src/app/api/sgauth/admin/users/[id]/[action]/route.ts",
+      "src/app/api/sgauth/admin/users/[id]/block/route.ts",
     ],
     guarded: (source) => handlersAreGuarded(source),
   },

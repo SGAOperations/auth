@@ -93,6 +93,9 @@ export function createSessionEndpoint(deps: SessionEndpointDeps) {
     const { session } = result;
     const subject = await deps.loadSubject(session.userId);
     if (!subject || subject.status !== "ACTIVE") return unauthenticated();
+    // A block reads as signed out, ahead of the Slack mandate so a blocked
+    // leader writes no mandate audit row (#406).
+    if (subject.isBlocked) return unauthenticated();
 
     // A refusal looks exactly like signed out, so the SDK sends the browser to
     // /login, which says why. Admin status grants nothing here.
@@ -182,10 +185,15 @@ export function buildSessionEndpointDeps({
             },
           },
           slackIdentity: { select: { id: true } },
+          accountBlocks: {
+            where: { liftedAt: null },
+            select: { id: true },
+            take: 1,
+          },
         },
       });
       if (!user) return null;
-      const { positions, slackIdentity, ...rest } = user;
+      const { positions, slackIdentity, accountBlocks, ...rest } = user;
       return {
         ...rest,
         positions: sortPositions(
@@ -196,6 +204,7 @@ export function buildSessionEndpointDeps({
         ),
         isLeadership: positions.some(({ position }) => position.isLeadership),
         hasSlackIdentity: slackIdentity !== null,
+        isBlocked: accountBlocks.length > 0,
       };
     },
     limit: (token) => limiter.limitRequest("sessionLookup", token),

@@ -1,6 +1,5 @@
-import Link from "next/link";
 import { connectSlackToContinue } from "@/app/(app)/account/slack/actions";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { SlackResult } from "@/lib/slack/result";
 import { UseDifferentAccount } from "./use-different-account";
@@ -37,12 +36,6 @@ export function SlackRequired({
           Connect Slack
         </Button>
       </form>
-      <Link
-        href="/"
-        className={cn(buttonVariants({ variant: "outline" }), "w-full")}
-      >
-        Go to SGAuth home
-      </Link>
       <UseDifferentAccount />
     </>
   );

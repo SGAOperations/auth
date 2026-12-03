@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { POST as postUserEmail } from "@/app/api/sgauth/admin/users/[id]/email/route";
 import { PATCH as patchUserPositions } from "@/app/api/sgauth/admin/users/[id]/positions/route";
+import { blockBody } from "@/lib/account-blocks/schemas";
 import { requireAdmin } from "@/lib/admin-api";
 import type { ActionResult } from "@/lib/admin/action-result";
 import { resultFromResponse } from "@/lib/admin/response-result";
@@ -209,6 +210,46 @@ export async function unlockUser(id: unknown): Promise<ActionResult> {
 
 export async function resendInvite(id: unknown): Promise<ActionResult> {
   return runUserAction(id, "resend-invite");
+}
+
+/**
+ * Blocks the account with the admin's reason and next steps (#406). The handler
+ * validates the body again, so the parse here only fails fast.
+ */
+export async function blockUser(
+  id: unknown,
+  values: unknown,
+): Promise<ActionResult> {
+  const parsedId = userId.safeParse(id);
+  if (!parsedId.success) return notFound;
+  const parsed = blockBody.safeParse(values);
+  if (!parsed.success) return invalid;
+  const request = await internalRequest(
+    `/api/sgauth/admin/users/${parsedId.data}/block`,
+    "POST",
+    parsed.data,
+  );
+  return settle(
+    parsedId.data,
+    await liveAdminUserHandlers.block(request, {
+      params: Promise.resolve({ id: parsedId.data }),
+    }),
+  );
+}
+
+export async function liftBlock(id: unknown): Promise<ActionResult> {
+  const parsed = userId.safeParse(id);
+  if (!parsed.success) return notFound;
+  const request = await internalRequest(
+    `/api/sgauth/admin/users/${parsed.data}/block`,
+    "DELETE",
+  );
+  return settle(
+    parsed.data,
+    await liveAdminUserHandlers.liftBlock(request, {
+      params: Promise.resolve({ id: parsed.data }),
+    }),
+  );
 }
 
 /** "Force re-login": ends every session of the user. */

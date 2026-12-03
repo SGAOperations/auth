@@ -21,6 +21,7 @@ export type PositionHolder = {
 export type PositionHolders = {
   key: string;
   name: string;
+  isLeadership: boolean;
   holders: PositionHolder[];
 };
 
@@ -45,6 +46,7 @@ export async function loadPositionHolders(
     select: {
       key: true,
       name: true,
+      isLeadership: true,
       holders: {
         where: { user: { status: "ACTIVE" } },
         select: {
@@ -74,7 +76,12 @@ export async function loadPositionHolders(
           (a.user.id < b.user.id ? -1 : a.user.id > b.user.id ? 1 : 0),
       )
       .map(({ user }) => user);
-    positions.push({ key: row.key, name: row.name, holders });
+    positions.push({
+      key: row.key,
+      name: row.name,
+      isLeadership: row.isLeadership,
+      holders,
+    });
   }
   return { positions, unknownKeys };
 }
