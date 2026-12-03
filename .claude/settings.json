@@ -76,8 +76,6 @@
       "mcp__linear__get_issue",
       "Bash(cd *)",
       "Read(./**)",
-      "Bash(node *port-artifacts.mjs *)",
-      "Bash(node *port-artifacts.mjs\" *)",
       "Bash(git add *)",
       "Bash(git -C * add *)",
       "Bash(git log *)",

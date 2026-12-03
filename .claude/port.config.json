@@ -78,8 +78,6 @@
     "Bash(gh pr list *)",
     "Bash(gh pr view *)",
     "Read(./**)",
-    "Bash(node *port-artifacts.mjs *)",
-    "Bash(node *port-artifacts.mjs\" *)",
     "Bash(git add *)",
     "Bash(git -C * add *)",
     "Bash(git log *)",
