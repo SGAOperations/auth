@@ -24,7 +24,12 @@ const subject: SessionSubject = {
   isPrimaryAdmin: false,
   status: "ACTIVE",
   positions: [{ key: "a-1", name: "A One" }],
+  isLeadership: false,
+  hasSlackIdentity: false,
+  isBlocked: false,
 };
+
+const blockedLeader: SessionSubject = { ...subject, isLeadership: true };
 
 const sessionRow = {
   id: "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2c",
@@ -34,8 +39,20 @@ const sessionRow = {
   absoluteExpiresAt: new Date("2026-04-01T00:00:00Z"),
 };
 
-function makeDeps(overrides: Partial<SessionEndpointDeps> = {}) {
+function makeDeps(
+  overrides: Partial<Omit<SessionEndpointDeps, "slackMandate">> & {
+    mandateEnabled?: boolean;
+    recordBlock?: SessionEndpointDeps["slackMandate"]["recordBlock"];
+  } = {},
+) {
+  const recordBlock = vi.fn<SessionEndpointDeps["slackMandate"]["recordBlock"]>(
+    overrides.recordBlock ?? (async () => undefined),
+  );
   return {
+    slackMandate: {
+      enabled: overrides.mandateEnabled ?? false,
+      recordBlock,
+    },
     cookieNames: vi.fn<SessionEndpointDeps["cookieNames"]>(async () => [
       TOKEN,
       DONT_REMEMBER,
@@ -49,6 +66,7 @@ function makeDeps(overrides: Partial<SessionEndpointDeps> = {}) {
     limit: vi.fn<SessionEndpointDeps["limit"]>(
       overrides.limit ?? (async () => null),
     ),
+    log: { warn: vi.fn<SessionEndpointDeps["log"]["warn"]>() },
   };
 }
 
@@ -78,6 +96,60 @@ describe("session endpoint", () => {
     await expectUnauthenticated(await endpoint.full(request()));
     await expectUnauthenticated(await endpoint.minimal(request()));
     expectNoDepsCalled(deps);
+  });
+
+  describe("duplicate session cookies", () => {
+    it("answers 401 on both shapes and calls nothing", async () => {
+      const deps = makeDeps();
+      const endpoint = createSessionEndpoint(deps);
+      const cookie = `${TOKEN}=victim; ${TOKEN}=planted`;
+      await expectUnauthenticated(await endpoint.full(request(cookie)));
+      await expectUnauthenticated(await endpoint.minimal(request(cookie)));
+      expectNoDepsCalled(deps);
+    });
+
+    it("logs the path and the copy count, never a value", async () => {
+      const deps = makeDeps();
+      const endpoint = createSessionEndpoint(deps);
+      await endpoint.full(
+        request(`${TOKEN}=victim; ${TOKEN}=planted`, {}, `${URL_BASE}?x=1`),
+      );
+      expect(deps.log.warn).toHaveBeenCalledTimes(1);
+      expect(deps.log.warn).toHaveBeenCalledWith(
+        "Refused duplicate session cookie",
+        { path: "/api/sgauth/session", copies: 2 },
+      );
+      expect(JSON.stringify(deps.log.warn.mock.calls)).not.toMatch(
+        /victim|planted/,
+      );
+    });
+
+    it("refuses a copy with different surrounding whitespace", async () => {
+      const deps = makeDeps();
+      const endpoint = createSessionEndpoint(deps);
+      await expectUnauthenticated(
+        await endpoint.full(request(`${TOKEN}=a;  ${TOKEN} =b`)),
+      );
+      expectNoDepsCalled(deps);
+    });
+
+    it("leaves one copy unchanged and logs nothing", async () => {
+      const deps = makeDeps();
+      const endpoint = createSessionEndpoint(deps);
+      const response = await endpoint.full(request(`${TOKEN}=abc`));
+      expect(response.status).toBe(200);
+      expect(deps.log.warn).not.toHaveBeenCalled();
+    });
+
+    it("ignores a repeated dont_remember beside one token", async () => {
+      const deps = makeDeps();
+      const endpoint = createSessionEndpoint(deps);
+      const response = await endpoint.full(
+        request(`${TOKEN}=abc; ${DONT_REMEMBER}=true; ${DONT_REMEMBER}=true`),
+      );
+      expect(response.status).toBe(200);
+      expect(deps.log.warn).not.toHaveBeenCalled();
+    });
   });
 
   it("ignores the query string, Authorization and foreign cookies", async () => {
@@ -169,6 +241,138 @@ describe("session endpoint", () => {
         }),
       );
       await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+    });
+  });
+
+  describe("account block", () => {
+    const blocked = { ...subject, isBlocked: true };
+
+    it("answers a blocked user with the exact 401, full and minimal", async () => {
+      const endpoint = createSessionEndpoint(
+        makeDeps({ loadSubject: async () => blocked }),
+      );
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+      await expectUnauthenticated(
+        await endpoint.minimal(request(`${TOKEN}=a`)),
+      );
+    });
+
+    it("writes no Slack mandate audit row for a blocked leader", async () => {
+      const deps = makeDeps({
+        mandateEnabled: true,
+        loadSubject: async () => ({ ...blockedLeader, isBlocked: true }),
+      });
+      const endpoint = createSessionEndpoint(deps);
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+      expect(deps.slackMandate.recordBlock).not.toHaveBeenCalled();
+    });
+
+    it("when the get-session hook throws ACCOUNT_BLOCKED", async () => {
+      const endpoint = createSessionEndpoint(
+        makeDeps({
+          getSession: async () => {
+            throw APIError.from("UNAUTHORIZED", {
+              code: "ACCOUNT_BLOCKED",
+              message: "Account blocked",
+            });
+          },
+        }),
+      );
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+    });
+
+    it("answers a lifted block's user normally", async () => {
+      const endpoint = createSessionEndpoint(makeDeps());
+      expect((await endpoint.full(request(`${TOKEN}=a`))).status).toBe(200);
+    });
+  });
+
+  describe("Slack mandate", () => {
+    const linkedLeader = { ...blockedLeader, hasSlackIdentity: true };
+
+    it("answers a blocked leader with the exact 401 and audits once", async () => {
+      const deps = makeDeps({
+        mandateEnabled: true,
+        loadSubject: async () => blockedLeader,
+      });
+      const endpoint = createSessionEndpoint(deps);
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+      expect(deps.slackMandate.recordBlock).toHaveBeenCalledTimes(1);
+      expect(deps.slackMandate.recordBlock).toHaveBeenCalledWith(
+        sessionRow.userId,
+      );
+    });
+
+    it("gates the minimal shape too", async () => {
+      const deps = makeDeps({
+        mandateEnabled: true,
+        loadSubject: async () => blockedLeader,
+      });
+      const endpoint = createSessionEndpoint(deps);
+      await expectUnauthenticated(
+        await endpoint.minimal(request(`${TOKEN}=a`)),
+      );
+      expect(deps.slackMandate.recordBlock).toHaveBeenCalledTimes(1);
+    });
+
+    it("never blocks a non-leader, and never audits one", async () => {
+      const deps = makeDeps({ mandateEnabled: true });
+      const endpoint = createSessionEndpoint(deps);
+      expect((await endpoint.full(request(`${TOKEN}=a`))).status).toBe(200);
+      expect((await endpoint.minimal(request(`${TOKEN}=a`))).status).toBe(200);
+      expect(deps.slackMandate.recordBlock).not.toHaveBeenCalled();
+    });
+
+    it("lets a leader without a token through while the flag is off", async () => {
+      const deps = makeDeps({
+        mandateEnabled: false,
+        loadSubject: async () => blockedLeader,
+      });
+      const endpoint = createSessionEndpoint(deps);
+      expect((await endpoint.full(request(`${TOKEN}=a`))).status).toBe(200);
+      expect(deps.slackMandate.recordBlock).not.toHaveBeenCalled();
+    });
+
+    it("lets a leader with a token through", async () => {
+      const deps = makeDeps({
+        mandateEnabled: true,
+        loadSubject: async () => linkedLeader,
+      });
+      const endpoint = createSessionEndpoint(deps);
+      const response = await endpoint.full(request(`${TOKEN}=a`));
+      expect(response.status).toBe(200);
+      expect(deps.slackMandate.recordBlock).not.toHaveBeenCalled();
+    });
+
+    it("keeps the mandate facts out of both bodies", async () => {
+      const endpoint = createSessionEndpoint(
+        makeDeps({
+          mandateEnabled: true,
+          loadSubject: async () => linkedLeader,
+        }),
+      );
+      for (const respond of [endpoint.full, endpoint.minimal]) {
+        const text = JSON.stringify(
+          await (await respond(request(`${TOKEN}=a`))).json(),
+        );
+        expect(text).not.toMatch(/leadership|slack/i);
+      }
+    });
+
+    it("still answers 401 when the audit write throws", async () => {
+      const deps = makeDeps({
+        mandateEnabled: true,
+        loadSubject: async () => blockedLeader,
+        recordBlock: async () => {
+          throw new Error("audit down");
+        },
+      });
+      const endpoint = createSessionEndpoint(deps);
+      await expectUnauthenticated(await endpoint.full(request(`${TOKEN}=a`)));
+      expect(deps.log.warn).toHaveBeenCalledWith(
+        "slack_mandate_block_unaudited",
+        { surface: "session" },
+      );
     });
   });
 

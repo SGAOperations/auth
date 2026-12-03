@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseServerEnv } from "@/lib/env-schema";
+import { parseServerEnv, parseVersionedSecrets } from "@/lib/env-schema";
 
 const SECRET = "a".repeat(32);
 const DATABASE_URL = "postgresql://runtime:pw@ep-x-pooler.neon.tech/neondb";
@@ -14,6 +14,13 @@ const upstash = {
   UPSTASH_REDIS_REST_URL: "https://example-12345.upstash.io",
   UPSTASH_REDIS_REST_TOKEN: "upstash-test-token",
 };
+
+const resend = {
+  RESEND_API_KEY: "re_test_key",
+  RESEND_FROM_EMAIL: "no-reply@auth.northeasternsga.com",
+};
+
+const CRON_SECRET = "c".repeat(32);
 
 function messageOf(raw: Record<string, string | undefined>): string {
   try {
@@ -84,6 +91,24 @@ describe("parseServerEnv", () => {
     expect(env.RESEND_FROM_EMAIL).toBe("auth@example.com");
   });
 
+  describe("BETTER_AUTH_TRUSTED_ORIGINS", () => {
+    it("is refused, naming the key without echoing the value", () => {
+      const origin = "https://x.vercel.app";
+      const message = messageOf({
+        ...valid,
+        BETTER_AUTH_TRUSTED_ORIGINS: origin,
+      });
+      expect(message).toContain("BETTER_AUTH_TRUSTED_ORIGINS");
+      expect(message).not.toContain(origin);
+    });
+
+    it("is treated as unset when empty", () => {
+      expect(() =>
+        parseServerEnv({ ...valid, BETTER_AUTH_TRUSTED_ORIGINS: "" }),
+      ).not.toThrow();
+    });
+  });
+
   describe("Upstash rate-limit store", () => {
     it.each(["production", "dev"])(
       "is required when SGAUTH_ENV=%s",
@@ -98,6 +123,8 @@ describe("parseServerEnv", () => {
       const env = parseServerEnv({
         ...valid,
         ...upstash,
+        ...resend,
+        CRON_SECRET,
         SGAUTH_ENV: sgauthEnv,
       });
       expect(env.UPSTASH_REDIS_REST_URL).toBe(upstash.UPSTASH_REDIS_REST_URL);
@@ -121,6 +148,155 @@ describe("parseServerEnv", () => {
     });
   });
 
+  describe("Resend email transport", () => {
+    it.each(["production", "dev"])(
+      "is required when SGAUTH_ENV=%s",
+      (sgauthEnv) => {
+        const message = messageOf({
+          ...valid,
+          ...upstash,
+          SGAUTH_ENV: sgauthEnv,
+        });
+        expect(message).toContain("RESEND_API_KEY: missing");
+        expect(message).toContain("RESEND_FROM_EMAIL: missing");
+      },
+    );
+
+    it.each(["preview", "local"])(
+      "is optional when SGAUTH_ENV=%s",
+      (sgauthEnv) => {
+        const env = parseServerEnv({ ...valid, SGAUTH_ENV: sgauthEnv });
+        expect(env.RESEND_API_KEY).toBeUndefined();
+        expect(env.RESEND_FROM_EMAIL).toBeUndefined();
+      },
+    );
+  });
+
+  describe("job runner secret", () => {
+    const deployed = { ...valid, ...upstash, ...resend };
+
+    it.each(["production", "dev"])(
+      "is required when SGAUTH_ENV=%s",
+      (sgauthEnv) => {
+        expect(messageOf({ ...deployed, SGAUTH_ENV: sgauthEnv })).toContain(
+          "CRON_SECRET: missing",
+        );
+      },
+    );
+
+    it.each(["production", "dev"])("parses on %s when set", (sgauthEnv) => {
+      const env = parseServerEnv({
+        ...deployed,
+        CRON_SECRET,
+        SGAUTH_ENV: sgauthEnv,
+      });
+      expect(env.CRON_SECRET).toBe(CRON_SECRET);
+    });
+
+    it.each(["preview", "local"])(
+      "is optional when SGAUTH_ENV=%s",
+      (sgauthEnv) => {
+        const env = parseServerEnv({ ...valid, SGAUTH_ENV: sgauthEnv });
+        expect(env.CRON_SECRET).toBeUndefined();
+      },
+    );
+
+    it("rejects a short secret without echoing it", () => {
+      const short = "z".repeat(31);
+      const message = messageOf({ ...valid, CRON_SECRET: short });
+      expect(message).toContain("CRON_SECRET");
+      expect(message).not.toContain(short);
+    });
+  });
+
+  describe("Aplio dual-write window", () => {
+    const secret = "a".repeat(32);
+    const cutover = "2026-12-01T05:00:00-05:00";
+
+    it("is off when neither variable is set", () => {
+      const env = parseServerEnv(valid);
+      expect(env.APLIO_DUAL_WRITE_SECRET).toBeUndefined();
+      expect(env.APLIO_READ_CUTOVER_AT).toBeUndefined();
+    });
+
+    it("parses when both are set", () => {
+      const env = parseServerEnv({
+        ...valid,
+        APLIO_DUAL_WRITE_SECRET: secret,
+        APLIO_READ_CUTOVER_AT: cutover,
+      });
+      expect(env.APLIO_READ_CUTOVER_AT).toBe(cutover);
+    });
+
+    it("rejects the secret without the cutover", () => {
+      expect(
+        messageOf({ ...valid, APLIO_DUAL_WRITE_SECRET: secret }),
+      ).toContain("APLIO_READ_CUTOVER_AT: missing");
+    });
+
+    it("rejects the cutover without the secret", () => {
+      expect(messageOf({ ...valid, APLIO_READ_CUTOVER_AT: cutover })).toContain(
+        "APLIO_DUAL_WRITE_SECRET: missing",
+      );
+    });
+
+    it("rejects a cutover without an offset", () => {
+      const message = messageOf({
+        ...valid,
+        APLIO_DUAL_WRITE_SECRET: secret,
+        APLIO_READ_CUTOVER_AT: "2026-12-01T05:00:00",
+      });
+      expect(message).toContain("APLIO_READ_CUTOVER_AT");
+    });
+
+    it("rejects a short secret without echoing it", () => {
+      const short = "z".repeat(31);
+      const message = messageOf({
+        ...valid,
+        APLIO_DUAL_WRITE_SECRET: short,
+        APLIO_READ_CUTOVER_AT: cutover,
+      });
+      expect(message).toContain("APLIO_DUAL_WRITE_SECRET");
+      expect(message).not.toContain(short);
+    });
+  });
+
+  describe("POSTHOG_DISABLED", () => {
+    it.each(["true", "false"])("accepts %s", (value) => {
+      const env = parseServerEnv({ ...valid, POSTHOG_DISABLED: value });
+      expect(env.POSTHOG_DISABLED).toBe(value);
+    });
+
+    it("is optional", () => {
+      expect(parseServerEnv(valid).POSTHOG_DISABLED).toBeUndefined();
+    });
+
+    it.each(["yes", "1"])("rejects %s", (value) => {
+      expect(messageOf({ ...valid, POSTHOG_DISABLED: value })).toContain(
+        "POSTHOG_DISABLED",
+      );
+    });
+  });
+
+  describe("SGAUTH_EMAIL_DAILY_CAP", () => {
+    it("defaults to 500", () => {
+      expect(parseServerEnv(valid).SGAUTH_EMAIL_DAILY_CAP).toBe(500);
+    });
+
+    it("coerces a numeric string", () => {
+      expect(
+        parseServerEnv({ ...valid, SGAUTH_EMAIL_DAILY_CAP: "90" })
+          .SGAUTH_EMAIL_DAILY_CAP,
+      ).toBe(90);
+    });
+
+    it.each(["0", "abc", "1.5", "100001"])("rejects %s", (value) => {
+      expect(messageOf({ ...valid, SGAUTH_EMAIL_DAILY_CAP: value })).toContain(
+        "SGAUTH_EMAIL_DAILY_CAP",
+      );
+    });
+  });
+
   it("strips undeclared keys, including the retired cookie variables", () => {
     const env = parseServerEnv({
       ...valid,
@@ -137,6 +313,8 @@ describe("parseServerEnv", () => {
     const env = parseServerEnv({
       ...valid,
       ...upstash,
+      ...resend,
+      CRON_SECRET,
       SGAUTH_ENV: "dev",
       SGAUTH_SIGNUP_ALLOWLIST: "@example.edu",
       SGAUTH_PREVIEW_GATE_PASSWORD: "p".repeat(16),
@@ -216,5 +394,135 @@ describe("parseServerEnv", () => {
         expect(message).not.toContain(seed.SEED_PRIMARY_ADMIN_PASSWORD);
       },
     );
+  });
+
+  describe("BETTER_AUTH_SECRETS", () => {
+    it("is optional, and empty counts as unset", () => {
+      expect(parseServerEnv(valid).BETTER_AUTH_SECRETS).toBeUndefined();
+      expect(
+        parseServerEnv({ ...valid, BETTER_AUTH_SECRETS: "" })
+          .BETTER_AUTH_SECRETS,
+      ).toBeUndefined();
+    });
+
+    it("accepts a well-formed list", () => {
+      const raw = `2:${"x".repeat(32)},1:${"y".repeat(32)}`;
+      expect(
+        parseServerEnv({ ...valid, BETTER_AUTH_SECRETS: raw })
+          .BETTER_AUTH_SECRETS,
+      ).toBe(raw);
+    });
+
+    it("names the variable and the entry, never the value", () => {
+      const bad = "q".repeat(31);
+      const message = messageOf({
+        ...valid,
+        BETTER_AUTH_SECRETS: `2:${SECRET},1:${bad}`,
+      });
+      expect(message).toContain("BETTER_AUTH_SECRETS: entry #2");
+      expect(message).not.toContain(bad);
+    });
+  });
+
+  describe("Slack signing secret", () => {
+    it("is optional", () => {
+      expect(parseServerEnv(valid).SLACK_SIGNING_SECRET).toBeUndefined();
+    });
+
+    it("counts empty as unset", () => {
+      expect(
+        parseServerEnv({ ...valid, SLACK_SIGNING_SECRET: "" })
+          .SLACK_SIGNING_SECRET,
+      ).toBeUndefined();
+    });
+
+    it("is not part of the Connect Slack group", () => {
+      expect(
+        parseServerEnv({ ...valid, SLACK_SIGNING_SECRET: "signing-secret" })
+          .SLACK_SIGNING_SECRET,
+      ).toBe("signing-secret");
+    });
+  });
+
+  describe("Slack mandate flag", () => {
+    const slack = {
+      SLACK_CLIENT_ID: "123.456",
+      SLACK_CLIENT_SECRET: "slack-secret",
+      SLACK_TEAM_ID: "T0123ABCD",
+    };
+
+    it("defaults to off", () => {
+      expect(parseServerEnv(valid).SGAUTH_SLACK_MANDATE_ENABLED).toBe("false");
+    });
+
+    it("refuses a value that is not true or false", () => {
+      expect(
+        messageOf({ ...valid, SGAUTH_SLACK_MANDATE_ENABLED: "yes" }),
+      ).toContain("SGAUTH_SLACK_MANDATE_ENABLED");
+    });
+
+    it("refuses true without the Slack app", () => {
+      expect(
+        messageOf({ ...valid, SGAUTH_SLACK_MANDATE_ENABLED: "true" }),
+      ).toContain("SGAUTH_SLACK_MANDATE_ENABLED: requires the Slack app");
+    });
+
+    it("accepts true with the Slack app", () => {
+      expect(
+        parseServerEnv({
+          ...valid,
+          ...slack,
+          SGAUTH_SLACK_MANDATE_ENABLED: "true",
+        }).SGAUTH_SLACK_MANDATE_ENABLED,
+      ).toBe("true");
+    });
+
+    it("accepts false without the Slack app", () => {
+      expect(
+        parseServerEnv({ ...valid, SGAUTH_SLACK_MANDATE_ENABLED: "false" })
+          .SGAUTH_SLACK_MANDATE_ENABLED,
+      ).toBe("false");
+    });
+  });
+});
+
+describe("parseVersionedSecrets", () => {
+  const a = "a".repeat(32);
+  const b = "b".repeat(32);
+
+  it("parses entries in order, trimming whitespace", () => {
+    expect(parseVersionedSecrets(` 2:${a} , 1:${b}`)).toEqual([
+      { version: 2, value: a },
+      { version: 1, value: b },
+    ]);
+  });
+
+  it("keeps a colon inside the secret", () => {
+    const withColon = `${a}:${b}`;
+    expect(parseVersionedSecrets(`0:${withColon}`)).toEqual([
+      { version: 0, value: withColon },
+    ]);
+  });
+
+  it.each([
+    ["a missing colon", `1${a}`],
+    ["a non-numeric version", `x:${a}`],
+    ["a negative version", `-1:${a}`],
+    ["a fractional version", `1.5:${a}`],
+    ["an empty version", `:${a}`],
+    ["a 31-character secret", `1:${"s".repeat(31)}`],
+    ["an empty entry", `1:${a},`],
+    ["a duplicate version", `1:${a},1:${b}`],
+  ])("rejects %s by entry position without echoing the value", (_, raw) => {
+    let message = "";
+    try {
+      parseVersionedSecrets(raw);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/^entry #\d+: /);
+    expect(message).not.toContain(a);
+    expect(message).not.toContain(b);
+    expect(message).not.toContain("s".repeat(31));
   });
 });

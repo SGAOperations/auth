@@ -6,6 +6,7 @@ import { z } from "zod";
 export const SIGNUP_EMAIL_DOMAIN = "northeastern.edu";
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 128;
+export const VERIFICATION_TOKEN_TTL_SECONDS = 86_400;
 
 export const AUTH_ERROR_CODES = {
   EMAIL_DOMAIN_NOT_ALLOWED: {
@@ -17,12 +18,55 @@ export const AUTH_ERROR_CODES = {
     message:
       "This account has been deactivated. Contact SGA if you think this is a mistake.",
   },
+  ACCOUNT_BLOCKED: {
+    code: "ACCOUNT_BLOCKED",
+    message: "This account has been blocked by an SGA admin.",
+  },
+  SLACK_LINK_REQUIRED: {
+    code: "SLACK_LINK_REQUIRED",
+    message: "Link your Slack account in SGAuth to use SGA tools.",
+  },
+  PASSWORD_CHANGE_LOCKED: {
+    code: "PASSWORD_CHANGE_LOCKED",
+    message:
+      "Too many failed attempts. Try again later, or use the unlock link we emailed you.",
+  },
+  NEW_PASSWORD_SAME_AS_CURRENT: {
+    code: "NEW_PASSWORD_SAME_AS_CURRENT",
+    message: "Choose a password you aren't already using.",
+  },
+  INVALID_NAME: {
+    code: "INVALID_NAME",
+    message:
+      "Enter a name of 100 characters or fewer, with no control characters.",
+  },
 } as const;
+
+const PASSWORD_LENGTH_MESSAGE = `Use ${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters.`;
 
 export const passwordSchema = z
   .string()
-  .min(PASSWORD_MIN_LENGTH)
-  .max(PASSWORD_MAX_LENGTH);
+  .min(PASSWORD_MIN_LENGTH, PASSWORD_LENGTH_MESSAGE)
+  .max(PASSWORD_MAX_LENGTH, PASSWORD_LENGTH_MESSAGE);
+
+/** The change-password form (AUTH-T54); the server rule is the same. */
+export const changePasswordFormSchema = z
+  .object({
+    currentPassword: z
+      .string()
+      .min(1, "Enter your current password.")
+      .max(PASSWORD_MAX_LENGTH),
+    newPassword: passwordSchema,
+    confirmPassword: z.string(),
+  })
+  .refine((value) => value.confirmPassword === value.newPassword, {
+    path: ["confirmPassword"],
+    message: "The passwords don't match.",
+  })
+  .refine((value) => value.newPassword !== value.currentPassword, {
+    path: ["newPassword"],
+    message: AUTH_ERROR_CODES.NEW_PASSWORD_SAME_AS_CURRENT.message,
+  });
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();

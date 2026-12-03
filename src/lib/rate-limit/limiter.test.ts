@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createRateLimiter,
   namespaceFor,
+  type FailOpenEvent,
   type Identifiers,
   type RateLimitBackend,
 } from "@/lib/rate-limit/limiter";
@@ -39,10 +40,14 @@ const ids: Identifiers = {
   email: "student@northeastern.edu",
   session: "session-token-value",
   user: "0192f0a0-0000-7000-8000-000000000001",
+  product: "0192f0a0-0000-7000-8000-000000000002",
 };
 
+// The lowest limit; of equal limits, the longest window, which binds longest.
 const tightest = (policy: PolicyName): Rule =>
-  [...POLICIES[policy]].sort((a, b) => a.limit - b.limit)[0];
+  [...POLICIES[policy]].sort(
+    (a, b) => a.limit - b.limit || b.windowSeconds - a.windowSeconds,
+  )[0];
 
 describe("check", () => {
   it.each(Object.keys(POLICIES) as PolicyName[])(
@@ -222,13 +227,15 @@ describe("namespacing and hashing", () => {
     for (const policy of Object.keys(POLICIES) as PolicyName[]) {
       await limiter.check(policy, ids);
     }
-    expect(keys.length).toBe(10);
+    // One key per rule: every rule here keys on an identifier in `ids`.
+    expect(keys.length).toBe(Object.values(POLICIES).flat().length);
     for (const key of keys) {
       expect(key).not.toContain("student@northeastern.edu");
       expect(key).not.toContain("session-token-value");
     }
     expect(keys).toContain(ids.ip);
     expect(keys).toContain(ids.user);
+    expect(keys).toContain(ids.product);
   });
 });
 
@@ -274,6 +281,64 @@ describe("fail open", () => {
     await limiter.check("verificationResend", ids);
     expect(log.error).toHaveBeenCalledTimes(2);
     expect(log.error.mock.calls[1][1]).toMatchObject({ suppressed: 2 });
+  });
+
+  describe("onFailOpen", () => {
+    function withCallback(
+      backend: RateLimitBackend,
+      onFailOpen: (event: FailOpenEvent) => void,
+    ) {
+      let nowMs = START;
+      const limiter = createRateLimiter({
+        backend,
+        log: { error: vi.fn() },
+        onFailOpen,
+        now: () => nowMs,
+      });
+      return {
+        limiter,
+        advance: (ms: number) => {
+          nowMs += ms;
+        },
+      };
+    }
+
+    it("is called once per written line and never for a suppressed one", async () => {
+      const onFailOpen = vi.fn();
+      const { limiter, advance } = withCallback(
+        failing["a throwing backend"],
+        onFailOpen,
+      );
+      await limiter.check("verificationResend", ids);
+      await limiter.check("verificationResend", ids);
+      const first = onFailOpen.mock.calls.length;
+      expect(first).toBeGreaterThan(0);
+      expect(onFailOpen).toHaveBeenCalledWith({
+        policy: "verificationResend",
+        rule: expect.any(String),
+        reason: "error",
+      });
+
+      advance(61_000);
+      await limiter.check("verificationResend", ids);
+      expect(onFailOpen.mock.calls.length).toBe(first * 2);
+    });
+
+    it("reports a timeout reason", async () => {
+      const onFailOpen = vi.fn();
+      const { limiter } = withCallback(failing["a timeout"], onFailOpen);
+      await limiter.check("signIn", ids);
+      expect(onFailOpen).toHaveBeenCalledWith(
+        expect.objectContaining({ policy: "signIn", reason: "timeout" }),
+      );
+    });
+
+    it("lets the request through when the callback throws", async () => {
+      const { limiter } = withCallback(failing["a throwing backend"], () => {
+        throw new Error("boom");
+      });
+      expect((await limiter.check("signIn", ids)).allowed).toBe(true);
+    });
   });
 
   it("still denies when another rule of the policy is over its limit", async () => {

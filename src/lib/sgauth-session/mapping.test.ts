@@ -91,6 +91,9 @@ const subject: SessionSubject = {
   isPrimaryAdmin: false,
   status: "ACTIVE",
   positions: [{ key: "vp-finance", name: "Vice President of Finance" }],
+  isLeadership: true,
+  hasSlackIdentity: true,
+  isBlocked: false,
 };
 
 const session = {

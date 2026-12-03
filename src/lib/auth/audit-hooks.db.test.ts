@@ -4,6 +4,7 @@ import { createEmailVerificationToken } from "better-auth/api";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 import { buildAuthOptions } from "@/lib/auth/options";
+import { testLockout } from "@/test/lockout-options";
 
 // eslint-disable-next-line no-restricted-syntax -- test-only variable, deliberately outside the app env schema
 const url = process.env.TEST_DATABASE_URL;
@@ -19,7 +20,12 @@ describe.skipIf(!url)("audit events from Better Auth", () => {
     adapter: new PrismaPg({ connectionString: url }),
   });
   const auth = betterAuth(
-    buildAuthOptions({ prisma, baseURL: BASE_URL, secret: SECRET }),
+    buildAuthOptions({
+      prisma,
+      baseURL: BASE_URL,
+      secret: SECRET,
+      lockout: testLockout(),
+    }),
   );
 
   const rand = Math.random().toString(36).slice(2, 10);
@@ -127,13 +133,27 @@ describe.skipIf(!url)("audit events from Better Auth", () => {
       "user-agent": "t73-agent",
     });
 
-    const events = await eventsFor(user.id, "LOGIN_SUCCESS");
+    // Verifying logged the user in too, so the password login is the second.
+    const events = (await eventsFor(user.id, "LOGIN_SUCCESS")).filter(
+      (event) =>
+        (event.metadata as { method?: string } | null)?.method === "password",
+    );
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       actorUserId: user.id,
       metadata: { method: "password" },
       ip: "203.0.113.9",
       userAgent: "t73-agent",
+    });
+  });
+
+  it("records LOGIN_SUCCESS with the email_verification method when verifying", async () => {
+    const { user } = await verifiedUser();
+    const events = await eventsFor(user.id, "LOGIN_SUCCESS");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      actorUserId: user.id,
+      metadata: { method: "email_verification" },
     });
   });
 
@@ -194,8 +214,10 @@ describe.skipIf(!url)("audit events from Better Auth", () => {
   it("records LOGOUT targeting the deleted session", async () => {
     const { email, user } = await verifiedUser();
     const cookie = await signInWithCookie(email);
+    // The newest session is the sign-in's; the oldest is from verifying.
     const session = await prisma.session.findFirstOrThrow({
       where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
     });
 
     const response = await post("/sign-out", {}, { cookie });
@@ -258,7 +280,6 @@ describe.skipIf(!url)("audit events from Better Auth", () => {
       {
         currentPassword: STRONG,
         newPassword: "a-brand-new-password-9",
-        revokeOtherSessions: true,
       },
       { cookie },
     );

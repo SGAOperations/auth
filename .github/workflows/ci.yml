@@ -10,6 +10,11 @@ on:
       - main
       - dev
 
+# No job writes to the repository, comments or deploys. A job that needs more
+# grants it in its own permissions block.
+permissions:
+  contents: read
+
 jobs:
   typecheck:
     runs-on: ubuntu-latest
@@ -59,7 +64,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test scripts/neon-branch-hygiene.test.mjs scripts/neon-quota-monitor.test.mjs scripts/sso-stub.test.mjs scripts/prisma-guard.test.mjs
+      - run: node --test scripts/neon-branch-hygiene.test.mjs scripts/neon-quota-monitor.test.mjs scripts/sso-stub.test.mjs scripts/sso-stub-deploy.test.mjs scripts/prisma-guard.test.mjs scripts/vercel-build.test.mjs scripts/ci-test-db-guard.test.mjs
 
   audit:
     runs-on: ubuntu-latest
@@ -125,31 +130,22 @@ jobs:
           fi
           exit "$code"
 
-  test:
+  authz:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: neon-test-branch
-      cancel-in-progress: false
-    env:
-      TEST_DATABASE_URL: ${{ secrets.NEON_TEST_DATABASE_URL }}
-      TEST_DIRECT_URL: ${{ secrets.NEON_TEST_DIRECT_URL }}
-      SGAUTH_ENV: local
-      BETTER_AUTH_SECRET: ci-only-not-a-secret-0123456789abcdef
     steps:
-      - name: Check Neon credentials
-        env:
-          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
-          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
-        run: |
-          missing=0
-          for name in NEON_API_KEY NEON_PROJECT_ID TEST_DATABASE_URL TEST_DIRECT_URL; do
-            if [ -z "${!name}" ]; then
-              echo "::error::$name is not set. The test job needs the Neon secrets described in CONTRIBUTING.md (fork PRs do not receive them)."
-              missing=1
-            fi
-          done
-          exit "$missing"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run test:authz
+
+  # Unit tests need no database, so they start at once instead of waiting for a
+  # db job's service container.
+  unit:
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -164,9 +160,164 @@ jobs:
       - run: npx prisma generate
         env:
           DIRECT_URL: "postgresql://placeholder"
-      - name: Reset Neon test branch
+      - run: npx vitest run --project unit
+
+  # The Primary Admin transfer suites (vitest project db-transfer). They assume
+  # no committed Primary Admin, so they run on their own postgres:17 container,
+  # whose database starts empty and needs no reset. The job holds no secrets,
+  # so fork and Dependabot PRs run it.
+  # scripts/ci-container-roles.sql gives the container the migration and
+  # runtime roles the tests expect; see CONTRIBUTING.md "Running tests".
+  db-transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
         env:
-          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
-          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
-        run: npx neonctl branches reset test --parent --project-id "$NEON_PROJECT_ID"
-      - run: npm test
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sgauth_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://runtime:runtime@localhost:5432/sgauth_test
+      TEST_DIRECT_URL: postgresql://migration:migration@localhost:5432/sgauth_test
+      SGAUTH_ENV: local
+      BETTER_AUTH_SECRET: ci-only-not-a-secret-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx prisma generate
+        env:
+          DIRECT_URL: "postgresql://placeholder"
+      - name: Create the test roles
+        env:
+          DIRECT_URL: postgresql://postgres:postgres@localhost:5432/sgauth_test
+        run: npx prisma db execute --file scripts/ci-container-roles.sql
+      - run: npx vitest run --project db-transfer
+
+  # The db project in four shards. Each shard has its own postgres:17 container
+  # and database, so the shards, and db-transfer, run at the same time and
+  # never share state or queue.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sgauth_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://runtime:runtime@localhost:5432/sgauth_test
+      TEST_DIRECT_URL: postgresql://migration:migration@localhost:5432/sgauth_test
+      SGAUTH_ENV: local
+      BETTER_AUTH_SECRET: ci-only-not-a-secret-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Cache prisma engines
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/prisma
+          key: prisma-engines-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx prisma generate
+        env:
+          DIRECT_URL: "postgresql://placeholder"
+      - name: Create the test roles
+        env:
+          DIRECT_URL: postgresql://postgres:postgres@localhost:5432/sgauth_test
+        run: npx prisma db execute --file scripts/ci-container-roles.sql
+      - run: npx vitest run --project db --shard=${{ matrix.shard }}/4
+
+  # Playwright SSO suite against SGAuth and two SDK product stubs on
+  # *.sga.localhost. It uses a scratch Postgres service, like the migrations
+  # job, so it runs on fork PRs and needs no secrets.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      SGAUTH_ENV: local
+      BETTER_AUTH_SECRET: ci-only-not-a-secret-0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Cache prisma engines
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/prisma
+          key: prisma-engines-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx prisma generate
+      - run: npx prisma migrate deploy
+      # The stubs' server-side SDK calls resolve these names; Chromium resolves
+      # *.localhost natively.
+      - name: Map the e2e hostnames to loopback
+        run: echo "127.0.0.1 auth.sga.localhost a.sga.localhost b.sga.localhost" | sudo tee -a /etc/hosts
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps --only-shell chromium
+      - name: Cache Next build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            .next/cache
+            e2e/product-stub/.next/cache
+          key: e2e-next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('src/**', 'e2e/product-stub/**') }}
+          restore-keys: |
+            e2e-next-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+      - run: npm run e2e:build
+      - run: npx playwright test
+      - name: Upload Playwright report and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
