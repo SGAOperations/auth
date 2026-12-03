@@ -191,6 +191,13 @@ export function statusCardView(
     };
   }
   const executesAt = transfer.executesAt;
+  if (executesAt && now >= executesAt) {
+    return {
+      title: "Primary Admin transfer accepted",
+      description: `${to} accepted. The transfer was due ${formatEt(executesAt)} (${relativeFrom(executesAt, now)}) and is waiting for the scheduled job to complete it. ${from} can still cancel.`,
+      ...actions,
+    };
+  }
   return {
     title: "Primary Admin transfer accepted",
     description: executesAt
@@ -231,6 +238,7 @@ export interface AcceptView {
 export type AcceptState =
   | { kind: "pending"; fromName: string; expiresAt: Date }
   | { kind: "cooling"; executesAt: Date | null }
+  | { kind: "completing" }
   | { kind: "cancelled" }
   | { kind: "expired" }
   | { kind: "completed" };
@@ -250,6 +258,12 @@ export function acceptState(view: AcceptView, now: Date): AcceptState {
             expiresAt: view.acceptanceExpiresAt,
           };
     case "COOLING":
+      if (
+        view.executesAt !== null &&
+        now.getTime() >= view.executesAt.getTime()
+      ) {
+        return { kind: "completing" };
+      }
       return { kind: "cooling", executesAt: view.executesAt };
     case "COMPLETED":
       return { kind: "completed" };

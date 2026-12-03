@@ -149,7 +149,7 @@ describe("runPaTransferJob", () => {
     expect(second).toMatchObject({ executed: 0, cancelled: 0, expired: 0 });
     release.open();
 
-    expect(await firstOutcome).toBeInstanceOf(Rollback);
+    expect(await firstOutcome).toMatchObject({ errors: 1 });
     expect(seen).toEqual({
       primaryAdmins: [to.id],
       admins: 2,
@@ -268,6 +268,7 @@ describe("runPaTransferJob", () => {
       cancelled: 0,
       expired: 0,
       notifyFailures: 0,
+      errors: 0,
     });
     expect(
       (
