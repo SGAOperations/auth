@@ -67,6 +67,7 @@ export type PaTransferResult = {
   cancelled: number;
   expired: number;
   notifyFailures: number;
+  errors: number;
 };
 
 // Loaded on the first notice: the notifier builds the mailer, which reads the
@@ -340,12 +341,20 @@ export async function runPaTransferJob(
     cancelled: 0,
     expired: 0,
     notifyFailures: 0,
+    errors: 0,
   };
 
   for (let i = 0; i < MAX_PER_RUN; i += 1) {
-    const notice = await prisma.$transaction((tx) =>
-      processOne(tx, now, hooks),
-    );
+    let notice: TransferNotice | null;
+    try {
+      notice = await prisma.$transaction((tx) =>
+        processOne(tx, now, hooks),
+      );
+    } catch (err) {
+      result.errors += 1;
+      logger.error("pa_transfer.process_failed", { err });
+      break;
+    }
     if (!notice) break;
 
     if (notice.kind === "completed") result.executed += 1;
