@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import { useReauth } from "@/components/reauth-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -13,12 +14,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createProductApiKey, revokeProductApiKey } from "./actions";
+import { withReauthRetry } from "./reauth-retry";
 
 const FAILURE_COPY: Record<string, string> = {
   TOO_MANY_KEYS: "Revoke a key first: a product can hold three live keys.",
   NOT_FOUND: "This product or key no longer exists.",
   RATE_LIMITED: "Too many changes. Try again in a minute.",
   FORBIDDEN: "You don't have permission to do that.",
+  REAUTH_REQUIRED: "Confirm it's you to manage API keys.",
 };
 
 export interface ApiKeyRow {
@@ -41,6 +44,7 @@ export function ApiKeysCard({
   productId: string;
   keys: ApiKeyRow[];
 }) {
+  const reauth = useReauth();
   const [name, setName] = useState("");
   const [created, setCreated] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +56,12 @@ export function ApiKeysCard({
     setError(null);
     setCreated(null);
     try {
-      const result = await createProductApiKey(productId, name);
+      // API key operations require a fresh sign-in.
+      const result = await withReauthRetry(
+        () => createProductApiKey(productId, name),
+        reauth.prompt,
+      );
+      if (result === null) return;
       if (result.ok) {
         setCreated(result.key ?? null);
         setName("");
@@ -72,8 +81,12 @@ export function ApiKeysCard({
 
   async function revoke(keyId: string) {
     try {
-      const result = await revokeProductApiKey(productId, keyId);
-      if (!result.ok) {
+      // API key operations require a fresh sign-in.
+      const result = await withReauthRetry(
+        () => revokeProductApiKey(productId, keyId),
+        reauth.prompt,
+      );
+      if (result !== null && !result.ok) {
         toast.error(FAILURE_COPY[result.code] ?? "Something went wrong.");
       }
     } catch {
