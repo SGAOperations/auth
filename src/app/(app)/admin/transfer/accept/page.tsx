@@ -71,11 +71,13 @@ export default async function AcceptTransferPage() {
             <CardTitle className="text-xl">
               {state.kind === "cooling"
                 ? "You accepted"
-                : state.kind === "cancelled"
-                  ? "This transfer was cancelled"
-                  : state.kind === "expired"
-                    ? "This request expired"
-                    : "This transfer is complete"}
+                : state.kind === "completing"
+                  ? "The transfer is being completed"
+                  : state.kind === "cancelled"
+                    ? "This transfer was cancelled"
+                    : state.kind === "expired"
+                      ? "This request expired"
+                      : "This transfer is complete"}
             </CardTitle>
             {state.kind === "cooling" ? (
               <CardDescription>
