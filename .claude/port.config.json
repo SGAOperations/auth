@@ -1,5 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/b-at-neu/port/main/schema/port.config.schema.json",
+  "portVersion": "2.1",
   "tracker": "github",
   "repo": "SGAOperations/auth",
   "branches": {
@@ -22,13 +23,7 @@
         "fix": null
       }
     ],
-    "artifacts": "node scripts/port-artifacts.mjs",
-    "worktrees": "node scripts/port-worktrees.mjs",
-    "budget": "node scripts/port-budget.mjs",
-    "tracker": null,
-    "screenshots": null,
-    "tick": null,
-    "forensics": null
+    "screenshots": null
   },
   "docs": {
     "engineering": "docs/ENGINEERING.md",
@@ -40,16 +35,12 @@
     "review": "sonnet",
     "revise": "sonnet"
   },
-  "labels": {
-    "marker": "port"
-  },
   "modules": {
     "approvalGate": false,
     "release": true,
     "scope": true
   },
   "release": {
-    "postPublishHook": null,
     "versionSource": "package",
     "versionFiles": ["package.json"]
   },
@@ -64,9 +55,6 @@
   "sessionRequiredPaths": ["CLAUDE.md", ".claude/**", "port.config.json"],
   "extraAllow": [
     "Bash(npx tsc *)",
-    "Bash(node scripts/port-artifacts.mjs *)",
-    "Bash(node scripts/port-worktrees.mjs *)",
-    "Bash(node scripts/port-budget.mjs *)",
     "Bash(node --test scripts/*.test.mjs)",
     "Bash(npx --no-install prisma generate)",
     "Bash(npx --no-install prisma migrate diff *)",
@@ -83,5 +71,8 @@
     "Bash(git log *)",
     "Bash(gh api repos/SGAOperations/auth/contents/*)",
     "mcp__linear__whoami"
-  ]
+  ],
+  "labels": {
+    "port": "port"
+  }
 }
